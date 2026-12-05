@@ -9,7 +9,7 @@ export function resolveManagedApiKeyBilling(
   if (connection.method !== "api_key" || !provider) return null;
   return {
     provider,
-    biller: parseObject(config.managedAiRouting).kind === "bedrock" ? "aws_bedrock" : provider,
+    biller: ({ bedrock: "aws_bedrock", azure_foundry: "azure_foundry" } as Record<string, string>)[String(parseObject(config.managedAiRouting).kind)] ?? provider,
     billingType: "metered_api",
     preferRequestedModel: true,
   };
