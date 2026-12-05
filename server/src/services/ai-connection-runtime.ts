@@ -12,10 +12,11 @@ import { and, eq } from "drizzle-orm";
 import { type Db, companySecrets, connectionGrants } from "@paperclipai/db";
 import {
   AI_CONNECTION_CAPABILITIES,
-  aiConnectionMetadataSchema, aiRoutingHarness,
+  aiConnectionMetadataSchema, aiRoutingHarness, aiRoutingStoresCredential,
   type AiConnectionBinding,
 } from "@paperclipai/shared";
 import { managedProviderRouting } from "./ai-provider-routing.js";
+import { issueFoundryProxyAccess } from "./foundry-inference-proxy.js";
 import { aiConnectionService } from "./ai-connections.js";
 import { subscriptionService } from "./subscriptions.js";
 import { refreshSubscriptionConnection } from "./subscription-refresh.js";
@@ -239,6 +240,8 @@ export async function prepareManagedAiRuntime(
     allowUninstalledShared?: boolean;
     allowLegacyValidation?: boolean;
     config: Record<string, unknown>;
+    /** The run's environment driver (local, ssh, sandbox, plugin); absent means this host. */
+    executionDriver?: string | null;
   },
 ) {
   const configuredEnv =
@@ -293,8 +296,17 @@ export async function prepareManagedAiRuntime(
       );
     const credentialRef = selection.grant.credentialSecretRefs.find((ref) => ref.configPath === "ai.credential");
     const routing = aiConnectionMetadataSchema.parse(selection.connection.config.ai).routing;
-    const noAuth = routing?.auth === "none";
+    // No stored credential: an unauthenticated local endpoint, or Azure AI Foundry through this host's Azure CLI sign-in.
+    const noAuth = Boolean(routing) && !aiRoutingStoresCredential(routing);
     if (!noAuth && !credentialRef) throw unprocessable("The selected AI credential is unavailable");
+    // The Azure CLI sign-in exists only on this host, and only this host's proxy holds it.
+    if (routing?.kind === "azure_foundry" && input.executionDriver && input.executionDriver !== "local")
+      throw unprocessable("An Azure AI Foundry connection that uses this host's Azure CLI sign-in runs only in a local environment", { code: "ai_connection_incompatible" });
+    const configuredModel = typeof input.config.model === "string" ? input.config.model : "";
+    // A Foundry request names a deployment; with none chosen, the connection's first deployment is used.
+    const routedModel = routing?.kind === "azure_foundry" ? configuredModel.trim() || routing.models[0]?.id || "" : configuredModel;
+    if (routing?.kind === "azure_foundry" && !routing.models.some((entry) => entry.id === routedModel))
+      throw unprocessable("Choose one of the Azure AI Foundry connection's deployments as this agent's model", { code: "ai_connection_incompatible" });
     const readFreshness = async () => {
       if (!credentialRef) return undefined;
       const [currentGrant] = await db.select({ refs: connectionGrants.credentialSecretRefs, status: connectionGrants.status })
@@ -397,7 +409,22 @@ export async function prepareManagedAiRuntime(
       }), { mode: 0o600 });
       if (antigravitySubscription) await writeFile(authFile, originalCredential, { mode: 0o600 });
     }
-    const projected = routing ? managedProviderRouting(routing, harness, value, typeof input.config.model === "string" ? input.config.model : "") : undefined;
+    const foundryAccess = routing?.kind === "azure_foundry" ? issueFoundryProxyAccess({
+      companyId: input.companyId,
+      agentId: input.agentId,
+      responsibleUserId: input.responsibleUserId,
+      adapterType: input.adapterType,
+      ...(typeof input.config.provider === "string" ? { runnerProvider: input.config.provider } : {}),
+      ...(typeof input.config.acpxAgent === "string" ? { acpxAgent: input.config.acpxAgent } : {}),
+      binding: input.binding,
+      allowUninstalledPersonal: input.allowUninstalledPersonal === true,
+      allowUninstalledShared: input.allowUninstalledShared === true,
+      connectionId: selection.connection.id,
+      grantId: selection.grant.id,
+    }) : undefined;
+    const projected = routing
+      ? managedProviderRouting(routing, harness, foundryAccess?.token ?? value, routing.kind === "azure_foundry" ? routedModel : configuredModel, foundryAccess)
+      : undefined;
     if (projected) {
       const customHeaders = env.ANTHROPIC_CUSTOM_HEADERS ?? process.env.ANTHROPIC_CUSTOM_HEADERS;
       Object.assign(env, projected.env);
@@ -427,7 +454,8 @@ export async function prepareManagedAiRuntime(
       .digest("hex")
       .slice(0, 16);
     const identity = `${selection.grant.id}:${input.responsibleUserId ?? "shared"}:${generation}`;
-    const sessionIdentity = `${selection.grant.id}:${input.responsibleUserId ?? "shared"}:${noAuth ? "no-auth" : `${credentialRef!.secretId}:${freshness!.epoch}`}`;
+    const noAuthMarker = routing?.auth === "azure_cli" ? "azure-cli" : "no-auth";
+    const sessionIdentity = `${selection.grant.id}:${input.responsibleUserId ?? "shared"}:${noAuth ? noAuthMarker : `${credentialRef!.secretId}:${freshness!.epoch}`}`;
     let homeRemoved = false;
     let ownsGoogleRecovery = false;
     let removalOnly = false;

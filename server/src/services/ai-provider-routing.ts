@@ -5,18 +5,24 @@ import {
   type AiProviderRouting,
 } from "@paperclipai/shared";
 
-/** Projects one authoritative connection into an isolated harness environment. */
+/**
+ * Projects one authoritative connection into an isolated harness environment. Azure AI Foundry routing is reached
+ * only through Paperclip's Foundry proxy: pass its URL as `proxy.baseUrl` and its run token as `credential`.
+ */
 export function managedProviderRouting(
   route: AiProviderRouting,
   harness: string,
   credential: string,
   model: string,
+  proxy?: { baseUrl: string },
 ) {
   const env: Record<string, string> = {};
   const config: Record<string, unknown> = {};
   let codexConfig = "";
   let hermesConfig = "";
-  const baseUrl = aiRoutingBaseUrl(route, harness);
+  if (route.kind === "azure_foundry" && (harness !== "claude_local" || !proxy))
+    throw new Error("Azure AI Foundry routing runs Claude through Paperclip's Foundry proxy only");
+  const baseUrl = route.kind === "azure_foundry" ? proxy!.baseUrl : aiRoutingBaseUrl(route, harness);
   const openrouter = isOpenRouterUrl(baseUrl);
   if (route.kind === "bedrock") {
     env.CLAUDE_CODE_USE_BEDROCK = "1";

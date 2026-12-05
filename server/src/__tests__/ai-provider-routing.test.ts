@@ -1,8 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
+  aiConnectionCatalogSlug,
   aiProviderRoutingSchema,
+  aiProviderSetupPreset,
+  aiRoutingBaseUrl,
   aiRoutingHarness,
   aiRoutingModel,
+  aiRoutingStoresCredential,
   createAiConnectionSchema,
   isAiConnectionCompatible,
 } from "@paperclipai/shared";
@@ -176,5 +180,81 @@ describe("provider routing", () => {
     });
     expect(aiProviderRoutingSchema.safeParse({ ...routing, auth: "aws_credentials" }).success).toBe(false);
     for (const key of ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]) expect(projected.env).not.toHaveProperty(key);
+  });
+});
+
+describe("Azure AI Foundry routing through the host's Azure CLI sign-in", () => {
+  const foundry = {
+    kind: "azure_foundry",
+    protocol: "messages",
+    auth: "azure_cli",
+    baseUrl: "https://my-res.services.ai.azure.com",
+    models: [{ id: "claude-haiku-5-5" }],
+  } as const;
+
+  it("accepts a resource endpoint with deployments and an optional tenant, and stores no credential", () => {
+    const route = aiProviderRoutingSchema.parse({ ...foundry, tenantId: "contoso.onmicrosoft.com" });
+    expect(route.tenantId).toBe("contoso.onmicrosoft.com");
+    expect(aiRoutingStoresCredential(route)).toBe(false);
+    expect(aiRoutingStoresCredential(aiProviderRoutingSchema.parse({ kind: "gateway", protocol: "messages", baseUrl: "https://gw.example" }))).toBe(true);
+    expect(aiRoutingStoresCredential(undefined)).toBe(true);
+    expect(aiRoutingBaseUrl(route, "claude_local")).toBe("https://my-res.services.ai.azure.com/anthropic");
+    expect(aiRoutingBaseUrl(aiProviderRoutingSchema.parse({ ...foundry, baseUrl: "https://my-res.services.ai.azure.com/" }), "claude_local"))
+      .toBe("https://my-res.services.ai.azure.com/anthropic");
+  });
+
+  it.each([
+    ["a project URL", { baseUrl: "https://my-res.services.ai.azure.com/api/projects/p1" }],
+    ["plain http", { baseUrl: "http://my-res.services.ai.azure.com" }],
+    ["credentials in the URL", { baseUrl: "https://user:pw@my-res.services.ai.azure.com" }],
+    ["a query", { baseUrl: "https://my-res.services.ai.azure.com/?key=x" }],
+    ["no endpoint", { baseUrl: undefined }],
+    ["no deployments", { models: [] }],
+    ["a stored-key auth", { auth: "bearer" }],
+    ["another protocol", { protocol: "responses" }],
+    ["an AWS region", { region: "us-east-1" }],
+    ["a malformed tenant", { tenantId: "contoso; rm -rf" }],
+  ])("rejects %s", (_label, change) => {
+    expect(aiProviderRoutingSchema.safeParse({ ...foundry, ...change }).success).toBe(false);
+  });
+
+  it("keeps the Azure CLI sign-in and tenant to Foundry routing", () => {
+    expect(aiProviderRoutingSchema.safeParse({ kind: "gateway", protocol: "messages", baseUrl: "https://gw.example", auth: "azure_cli" }).success).toBe(false);
+    expect(aiProviderRoutingSchema.safeParse({ kind: "gateway", protocol: "messages", baseUrl: "https://gw.example", tenantId: "contoso.onmicrosoft.com" }).success).toBe(false);
+  });
+
+  it("creates an Anthropic connection with no key or sign-in session", () => {
+    const input = { provider: "anthropic", method: "api_key", name: "Foundry", ownership: "shared", routing: foundry };
+    expect(createAiConnectionSchema.safeParse(input).success).toBe(true);
+    expect(createAiConnectionSchema.safeParse({ ...input, apiKey: "sk-should-not-be-sent" }).success).toBe(false);
+    expect(createAiConnectionSchema.safeParse({ ...input, provider: "openai" }).success).toBe(false);
+    expect(createAiConnectionSchema.safeParse({ ...input, method: "subscription" }).success).toBe(false);
+  });
+
+  it("serves only Claude, including the runner's ACPX Claude, and has its own catalog entry", () => {
+    const route = aiProviderRoutingSchema.parse(foundry);
+    expect(isAiConnectionCompatible({ provider: "anthropic", method: "api_key", routing: route }, "claude_local")).toBe(true);
+    expect(isAiConnectionCompatible({ provider: "anthropic", method: "api_key", routing: route }, "paperclip_runner", undefined, "acpx", "claude")).toBe(true);
+    for (const adapter of ["codex_local", "opencode_local", "pi_local", "hermes_local"]) {
+      expect(isAiConnectionCompatible({ provider: "anthropic", method: "api_key", routing: route }, adapter)).toBe(false);
+    }
+    expect(aiConnectionCatalogSlug("anthropic", route)).toBe("azure-foundry");
+    expect(aiProviderSetupPreset("azure-foundry")).toEqual({ provider: "azure_foundry", protocol: "messages", label: "Azure AI Foundry" });
+  });
+
+  it("projects Claude onto Paperclip's Foundry proxy with only the proxy token, never the resource URL", () => {
+    const route = aiProviderRoutingSchema.parse(foundry);
+    const projected = managedProviderRouting(route, "claude_local", "pcfoundry_v1.token", "claude-haiku-5-5", { baseUrl: "http://127.0.0.1:3100/api/internal/foundry-inference" });
+    expect(projected.env).toMatchObject({
+      ANTHROPIC_BASE_URL: "http://127.0.0.1:3100/api/internal/foundry-inference",
+      ANTHROPIC_AUTH_TOKEN: "pcfoundry_v1.token",
+      ANTHROPIC_MODEL: "claude-haiku-5-5",
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-haiku-5-5",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    });
+    expect(projected.env).not.toHaveProperty("ANTHROPIC_API_KEY");
+    expect(JSON.stringify(projected)).not.toContain("services.ai.azure.com");
+    expect(() => managedProviderRouting(route, "claude_local", "token", "claude-haiku-5-5")).toThrow(/Foundry proxy/);
+    expect(() => managedProviderRouting(route, "codex_local", "token", "claude-haiku-5-5", { baseUrl: "http://127.0.0.1:3100/x" })).toThrow(/Foundry proxy/);
   });
 });

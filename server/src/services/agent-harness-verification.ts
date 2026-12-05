@@ -231,7 +231,7 @@ export function agentHarnessVerificationService(db: Db, manager: PluginWorkerMan
       if (target.fallbackChecks.length) throw Object.assign(new Error("The test environment is unavailable"), { code: "test_environment_unavailable" });
       const input = { companyId: agent.companyId, adapterType: agent.adapterType, config,
         executionTarget: target.executionTarget, environmentName: target.environmentName };
-      const result = binding ? await withManagedAiProbe(db, { ...input, agentId: agent.id, responsibleUserId, binding },
+      const result = binding ? await withManagedAiProbe(db, { ...input, agentId: agent.id, responsibleUserId, binding, executionDriver: target.executionTarget?.kind === "remote" ? "remote" : null },
         managed => {
           // The account this probe actually uses; the recorded digest must describe it.
           probed.account = { connectionId: managed.attribution.connectionId, grantId: managed.attribution.grantId };

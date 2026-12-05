@@ -618,8 +618,9 @@ export function fastResponseService(
     };
   }
   async function choices(companyId: string, userId: string) {
+    // Azure AI Foundry serves agent runs through Paperclip's Foundry proxy only; selectFastResponse refuses it too.
     return (await aiConnectionService(db).list(companyId, userId)).filter(
-      (c) => c.ownership === "shared" && c.method === "api_key",
+      (c) => c.ownership === "shared" && c.method === "api_key" && c.routing?.kind !== "azure_foundry",
     );
   }
   async function configure(
