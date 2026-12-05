@@ -890,7 +890,7 @@ credentials belong to the connection; the model belongs to the agent.
 | Harness | Implemented managed routes |
 | --- | --- |
 | Codex legacy and Codex New Runner (app-server) | OpenRouter; custom/local OpenAI Responses endpoints |
-| Claude legacy and Claude New Runner (ACPX) | OpenRouter; custom/local Anthropic Messages; Bedrock API key |
+| Claude legacy and Claude New Runner (ACPX) | OpenRouter; custom/local Anthropic Messages; Bedrock API key; Azure AI Foundry through the host's Azure CLI sign-in (local environments only) |
 | OpenCode legacy and New Runner | OpenRouter; custom/local Chat Completions |
 | Pi legacy and New Runner | OpenRouter; native OpenAI, Anthropic, and Google API keys with a matching `provider/model` |
 | Hermes local | OpenRouter; custom/local Chat Completions |
@@ -1003,6 +1003,45 @@ subscription combinations remain unqualified. Gemini CLI 0.58.0 has an upstream
 ACP new-file error conversion defect. The provider-free filesystem probe exposes
 that defect without modifying the installed CLI. Provider overloads and one
 follow-up timeout also remain live qualification limits.
+
+### Azure AI Foundry through the host's Azure CLI sign-in (2026-12-05)
+
+**Azure AI Foundry** on **Connectors** runs Claude deployed on a Foundry
+resource, authenticated by the Azure CLI sign-in of the account that runs the
+Paperclip server (`az login` on that host). The connection stores no credential:
+`config.ai.routing` holds `kind: "azure_foundry"`, `protocol: "messages"`,
+`auth: "azure_cli"`, the resource endpoint (`https://<resource>.services.ai.azure.com`,
+the root, never a project's `/api/projects/` URL), an optional Entra `tenantId`,
+and the deployment names agents may use as models. Saving the connection checks
+it with one 1-token request to the first deployment, using a token from the
+host's Azure CLI.
+
+Agents never receive the sign-in, `~/.azure`, or an Entra token. Runtime
+projection gives Claude only `ANTHROPIC_BASE_URL`, the server's Foundry inference
+proxy (`/api/internal/foundry-inference`, at the API URL runs already use), and
+`ANTHROPIC_AUTH_TOKEN`, a Paperclip-signed token for the run's own connection
+selection. The proxy:
+
+- accepts only `POST /v1/messages` and `/v1/messages/count_tokens`, and only the
+  connection's deployments as `model`;
+- re-runs the run's connection selection on each request (cached 30 seconds), so
+  disabling the connection, revoking the grant, or withdrawing sharing or the
+  agent's install stops a live run's access;
+- mints the Entra token for `https://cognitiveservices.azure.com/.default` with
+  `az account get-access-token`, caches it, replaces it five minutes before it
+  expires, renews once on a 401, and streams Foundry's answer back unchanged;
+- answers in the Anthropic error shape, with fixed messages that never include
+  what `az` printed.
+
+The token is stable for the selection, so a warm session resumed by a later run
+keeps working; the session identity ends in `azure-cli`. Because the sign-in
+exists only on this host, these connections run only in local environments, and
+runs or tests on SSH or sandbox targets are refused. They are not offered for
+fast responses or decisions. Claude usage is recorded as metered API usage
+billed by `azure_foundry`. The signed-in identity needs the **Cognitive Services
+User** role on the resource. Plugin-runner Claude, which refuses all routing,
+other harnesses, and managed or workload identity in place of the Azure CLI are
+not part of this implementation.
 
 ### Gateway completion compatibility
 
