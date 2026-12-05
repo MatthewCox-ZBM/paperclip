@@ -1,0 +1,81 @@
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { AzureCliTokenError, createAzureCliTokenSource, FOUNDRY_TOKEN_SCOPE } from "../services/azure-cli-token.js";
+
+const made: string[] = [];
+afterAll(async () => {
+  for (const dir of made) await rm(dir, { recursive: true, force: true });
+});
+
+/** An executable `az` running `script`, recording each run's arguments in `runs`. */
+async function fakeAz(script: string) {
+  const dir = await mkdtemp(path.join(tmpdir(), "fake-az-"));
+  made.push(dir);
+  const command = path.join(dir, "az");
+  await writeFile(command, `#!/bin/sh\necho "$@" >> "$(dirname "$0")/runs"\n${script}\n`);
+  await chmod(command, 0o755);
+  const runs = async () => (await readFile(path.join(dir, "runs"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean);
+  return { command, runs };
+}
+
+const reply = (token: string, expiresOnSeconds: number) =>
+  `echo '{"accessToken":"${token}","expires_on":${expiresOnSeconds},"tokenType":"Bearer"}'`;
+const HOUR = 3600;
+
+describe.skipIf(process.platform === "win32")("Azure CLI token source", () => {
+  it("asks az for a Foundry-scoped token, with the tenant when given, and reuses it until it nears expiry", async () => {
+    const nowMs = 1_800_000_000_000;
+    const az = await fakeAz(reply("entra-token-secret", nowMs / 1000 + HOUR));
+    let now = nowMs;
+    const source = createAzureCliTokenSource({ command: az.command, now: () => now });
+    expect(await source.getToken("contoso.onmicrosoft.com")).toBe("entra-token-secret");
+    expect(await source.getToken("contoso.onmicrosoft.com")).toBe("entra-token-secret");
+    expect(await az.runs()).toEqual([`account get-access-token --output json --scope ${FOUNDRY_TOKEN_SCOPE} --tenant contoso.onmicrosoft.com`]);
+    // Inside the last five minutes, the next request gets a new token.
+    now = nowMs + (HOUR - 4 * 60) * 1000;
+    await source.getToken("contoso.onmicrosoft.com");
+    expect(await az.runs()).toHaveLength(2);
+    // Each tenant has its own token; the CLI's current tenant passes no --tenant.
+    await source.getToken();
+    expect((await az.runs())[2]).toBe(`account get-access-token --output json --scope ${FOUNDRY_TOKEN_SCOPE}`);
+  });
+
+  it("shares one az run among concurrent requests, and forgets a token Foundry refused", async () => {
+    const az = await fakeAz(`sleep 0.2; ${reply("shared-token", Math.floor(Date.now() / 1000) + HOUR)}`);
+    const source = createAzureCliTokenSource({ command: az.command });
+    const tokens = await Promise.all([source.getToken(), source.getToken(), source.getToken()]);
+    expect(new Set(tokens)).toEqual(new Set(["shared-token"]));
+    expect(await az.runs()).toHaveLength(1);
+    source.forget("some-other-token");
+    await source.getToken();
+    expect(await az.runs()).toHaveLength(1);
+    source.forget("shared-token");
+    await source.getToken();
+    expect(await az.runs()).toHaveLength(2);
+  });
+
+  it("reads a CLI that prints only expiresOn, in this machine's zone", async () => {
+    const az = await fakeAz(`echo '{"accessToken":"older-cli-token","expiresOn":"2999-01-01 00:00:00.000000"}'`);
+    expect(await createAzureCliTokenSource({ command: az.command }).getToken()).toBe("older-cli-token");
+  });
+
+  it.each([
+    ["signed out", `echo "ERROR: Please run 'az login' for user@contoso.com secret-detail" >&2; exit 1`, "azure_cli_signed_out"],
+    ["unreadable output", `echo 'not json secret-detail'`, "azure_cli_invalid_response"],
+    ["a reply without expiry", `echo '{"accessToken":"secret-detail"}'`, "azure_cli_invalid_response"],
+    ["too slow", "sleep 5", "azure_cli_timeout"],
+  ])("reports %s as a fixed message, never what az printed", async (_label, script, code) => {
+    const az = await fakeAz(script);
+    const failure = await createAzureCliTokenSource({ command: az.command, timeoutMs: 1_000 }).getToken().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AzureCliTokenError);
+    expect((failure as AzureCliTokenError).code).toBe(code);
+    expect((failure as Error).message).not.toMatch(/secret-detail|contoso/);
+  });
+
+  it("reports a missing az", async () => {
+    const failure = await createAzureCliTokenSource({ command: path.join(tmpdir(), "no-such-az-for-this-test") }).getToken().catch((error: unknown) => error);
+    expect((failure as AzureCliTokenError).code).toBe("azure_cli_missing");
+  });
+});
