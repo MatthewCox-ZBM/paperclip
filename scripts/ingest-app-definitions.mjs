@@ -2030,8 +2030,10 @@ const aiCatalogEntries = [
   { slug: "messages-api", name: "Messages API", provider: "anthropic", envKey: "ANTHROPIC_API_KEY", description: "Connect any compatible harness to an Anthropic Messages-compatible provider or gateway." },
   { slug: "chat-completions-api", name: "Chat Completions API", provider: "openai", envKey: "OPENAI_API_KEY", description: "Connect any compatible harness to a Chat Completions-compatible provider or gateway." },
   { slug: "local", name: "Local endpoint", provider: "openai", envKey: "OPENAI_API_KEY", description: "Use a local model server in the agent’s execution environment." },
+  // Keyless: no key field; Paperclip's Foundry proxy authenticates with the host's Azure CLI sign-in, so nothing is pasted or stored.
+  { slug: "azure-foundry", name: "Azure AI Foundry", provider: "anthropic", keyless: true, envKey: "ANTHROPIC_AUTH_TOKEN", description: "Use Claude deployed on Azure AI Foundry through the Paperclip host's Azure CLI sign-in. No key is stored." },
 ];
-for (const { slug, name, provider, subscription, envKey, url, description } of aiCatalogEntries) {
+for (const { slug, name, provider, subscription, envKey, url, description, keyless } of aiCatalogEntries) {
   let app = apps.find(a => a.slug === slug);
   if (!app) {
     app = { schemaVersion: 1, slug, name, description: description ?? `Connect ${name} accounts for your agents.`, categories: ["ai"], branding: brandingFor(slug), urlPatterns: url ? [url] : [], methods: [] };
@@ -2039,12 +2041,13 @@ for (const { slug, name, provider, subscription, envKey, url, description } of a
   }
   app.tags = [...new Set([...(app.tags ?? []), "model-provider"])];
   const methods = (subscription ? ["subscription", "api_key"] : ["api_key"]).map(authMethod => ({
-    key: `ai-${authMethod}`, label: authMethod === "subscription" ? `${name} subscription` : `${name} API key`,
+    key: `ai-${authMethod}`, label: authMethod === "subscription" ? `${name} subscription` : keyless ? `${name} (Azure CLI sign-in)` : `${name} API key`,
     purpose: "ai", transport: "runtime_auth", auth: authMethod === "subscription" ? "oauth" : "api_key",
     ai: { provider, method: authMethod }, grantKinds: ["user", "organization"], ownershipModes: ["customer"],
     whenToUse: description ?? "Authenticate an agent with this account.",
     guidanceMd: "Use your personal account or an explicitly shared company account.", riskTier: "S3",
-    ...(authMethod === "api_key" ? { credentialFields: [field("apiKey", "API key", "Enter API key")], keyPlacement: { location: "env", name: envKey } } : {}),
+    // A keyless method still names where the harness gets its credential: for Azure AI Foundry, the proxy token.
+    ...(authMethod === "api_key" ? { ...(keyless ? {} : { credentialFields: [field("apiKey", "API key", "Enter API key")] }), keyPlacement: { location: "env", name: envKey } } : {}),
   }));
   // Legacy REST entries have no tool execution adapter. Only offer the supported
   // AI account flow; saved REST connections remain removable through Connections.

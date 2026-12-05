@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "slug": "azure-foundry",
+  "name": "Azure AI Foundry",
+  "description": "Use Claude deployed on Azure AI Foundry through the Paperclip host's Azure CLI sign-in. No key is stored.",
+  "categories": [
+    "ai"
+  ],
+  "branding": {
+    "logoUrl": "/brands/apps/api-key-generic.svg"
+  },
+  "urlPatterns": [],
+  "methods": [
+    {
+      "key": "ai-api_key",
+      "label": "Azure AI Foundry (Azure CLI sign-in)",
+      "purpose": "ai",
+      "transport": "runtime_auth",
+      "auth": "api_key",
+      "ai": {
+        "provider": "anthropic",
+        "method": "api_key"
+      },
+      "grantKinds": [
+        "user",
+        "organization"
+      ],
+      "ownershipModes": [
+        "customer"
+      ],
+      "whenToUse": "Use Claude deployed on Azure AI Foundry through the Paperclip host's Azure CLI sign-in. No key is stored.",
+      "guidanceMd": "Use your personal account or an explicitly shared company account.",
+      "riskTier": "S3",
+      "keyPlacement": {
+        "location": "env",
+        "name": "ANTHROPIC_AUTH_TOKEN"
+      }
+    }
+  ],
+  "tags": [
+    "model-provider"
+  ]
+}

@@ -653,6 +653,12 @@
       "localAsset": "/brands/apps/api-key-generic.svg"
     },
     {
+      "slug": "azure-foundry",
+      "provider": "Azure AI Foundry",
+      "catalogVisible": true,
+      "localAsset": "/brands/apps/api-key-generic.svg"
+    },
+    {
       "slug": "messages-api",
       "provider": "Messages API",
       "catalogVisible": true,
