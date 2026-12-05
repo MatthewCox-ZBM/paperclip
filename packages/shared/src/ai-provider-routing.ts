@@ -3,15 +3,23 @@ import { z } from "zod";
 /** Value-free routing stored on the connection, never supplied by an agent binding. */
 export const aiProviderRoutingSchema = z
   .object({
-    kind: z.enum(["openrouter", "bedrock", "gateway", "local"]),
+    kind: z.enum(["openrouter", "bedrock", "gateway", "local", "azure_foundry"]),
     protocol: z.enum(["responses", "messages", "chat", "bedrock"]),
     baseUrl: z.string().trim().max(2048).optional(),
+    // azure_cli: the Paperclip host's Azure CLI sign-in. Paperclip's Foundry
+    // proxy holds it; the connection stores no credential.
     auth: z
-      .enum(["bearer", "api_key", "none"])
+      .enum(["bearer", "api_key", "none", "azure_cli"])
       .default("bearer"),
     region: z
       .string()
       .regex(/^[a-z]{2}(?:-[a-z]+)+-\d$/)
+      .optional(),
+    /** Entra tenant (ID or domain) the host's Azure CLI issues Foundry tokens from. */
+    tenantId: z
+      .string()
+      .trim()
+      .regex(/^[0-9A-Za-z.-]{1,256}$/)
       .optional(),
     models: z
       .array(
@@ -29,6 +37,18 @@ export const aiProviderRoutingSchema = z
   .superRefine((route, ctx) => {
     const invalid = (message: string) =>
       ctx.addIssue({ code: "custom", message });
+    if (route.kind === "azure_foundry") {
+      if (route.protocol !== "messages" || route.auth !== "azure_cli")
+        invalid("Azure AI Foundry uses Anthropic Messages and the host's Azure CLI sign-in.");
+      if (!isFoundryResourceUrl(route.baseUrl))
+        invalid(
+          "Enter the Foundry resource endpoint, such as https://<resource>.services.ai.azure.com, not a project URL.",
+        );
+      if (route.models.length === 0)
+        invalid("List at least one Foundry deployment.");
+    } else if (route.auth === "azure_cli" || route.tenantId) {
+      invalid("The Azure CLI sign-in and tenant apply only to Azure AI Foundry.");
+    }
     if (route.kind === "bedrock") {
       if (
         route.protocol !== "bedrock" ||
@@ -75,6 +95,29 @@ export const aiProviderRoutingSchema = z
     }
   });
 export type AiProviderRouting = z.infer<typeof aiProviderRoutingSchema>;
+
+/**
+ * A Foundry resource endpoint: https, the resource root, no credentials. Model
+ * APIs answer only at the root; a project's /api/projects/<name> URL refuses
+ * model tokens, so it is not accepted.
+ */
+function isFoundryResourceUrl(value: string | undefined): boolean {
+  try {
+    const url = new URL(value ?? "");
+    return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash && url.pathname === "/";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the connection keeps a credential in the vault. A local endpoint
+ * without authentication has none, and an Azure AI Foundry connection uses the
+ * Paperclip host's Azure CLI sign-in, which never leaves Paperclip's Foundry proxy.
+ */
+export function aiRoutingStoresCredential(route: Pick<AiProviderRouting, "auth"> | undefined): boolean {
+  return route?.auth !== "none" && route?.auth !== "azure_cli";
+}
 export function aiRoutingHarness(
   adapter: string,
   provider?: unknown,
@@ -103,7 +146,7 @@ export function isAiRoutingCompatible(
   route: AiProviderRouting,
   harness: string,
 ): boolean {
-  if (route.kind === "bedrock") return harness === "claude_local";
+  if (route.kind === "bedrock" || route.kind === "azure_foundry") return harness === "claude_local";
   if (route.kind === "openrouter")
     return [
       "claude_local",
@@ -120,6 +163,8 @@ export function aiRoutingBaseUrl(
   route: AiProviderRouting,
   harness: string,
 ): string {
+  if (route.kind === "azure_foundry")
+    return `${(route.baseUrl ?? "").replace(/\/+$/, "")}/anthropic`;
   return route.kind === "openrouter"
     ? `https://openrouter.ai/api${harness === "claude_local" ? "" : "/v1"}`
     : (route.baseUrl ?? "").replace(/\/+$/, "");
@@ -141,6 +186,7 @@ export function aiConnectionCatalogSlug(provider: string, routing?: Pick<AiProvi
     return routing.protocol === "messages" ? "messages-api"
       : routing.protocol === "chat" ? "chat-completions-api" : "responses-api";
   }
+  if (routing?.kind === "azure_foundry") return "azure-foundry";
   if (!routing && provider === "github") return "github-copilot";
   if (!routing && provider === "google") return "antigravity";
   return routing?.kind ?? provider;
@@ -148,7 +194,7 @@ export function aiConnectionCatalogSlug(provider: string, routing?: Pick<AiProvi
 
 /** Direct catalog setup presets; legacy gateway links still open their existing setup. */
 export function aiProviderSetupPreset(source: string | null): {
-  provider: "openrouter" | "bedrock" | "gateway" | "local" | "google";
+  provider: "openrouter" | "bedrock" | "gateway" | "local" | "google" | "azure_foundry";
   protocol?: AiProviderRouting["protocol"];
   label?: string;
 } | undefined {
@@ -160,6 +206,7 @@ export function aiProviderSetupPreset(source: string | null): {
     case "google":
     case "google-ai":
       return { provider: "google", label: "Antigravity" };
+    case "azure-foundry": return { provider: "azure_foundry", protocol: "messages", label: "Azure AI Foundry" };
     case "openrouter": case "bedrock": case "gateway": case "local": return { provider: source };
     default: return undefined;
   }
