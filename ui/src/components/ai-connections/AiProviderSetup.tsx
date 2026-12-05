@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Network, Monitor } from "lucide-react";
+import { Cloud, Network, Monitor } from "lucide-react";
 import {
   aiConnectionCatalogSlug,
   aiProviderRoutingSchema,
@@ -69,6 +69,12 @@ const providers = [
     description: "A model server in the agent’s environment",
     advanced: true,
   },
+  {
+    id: "azure_foundry",
+    name: "Azure AI Foundry",
+    description: "Claude on Foundry through this host’s Azure CLI sign-in",
+    advanced: true,
+  },
 ] as const;
 type ProviderChoice = (typeof providers)[number]["id"] | "github";
 
@@ -109,7 +115,8 @@ export function AiProviderSetup({
     reconnect
       ? reconnect.routing?.kind === "gateway" ||
         reconnect.routing?.kind === "local" ||
-        reconnect.routing?.kind === "bedrock"
+        reconnect.routing?.kind === "bedrock" ||
+        reconnect.routing?.kind === "azure_foundry"
         ? reconnect.routing.kind
         : reconnect.provider
       : initialProvider,
@@ -130,6 +137,7 @@ export function AiProviderSetup({
   const [region, setRegion] = useState(
     reconnect?.routing?.region ?? "us-east-1",
   );
+  const [tenantId, setTenantId] = useState(reconnect?.routing?.tenantId ?? "");
   const [models, setModels] = useState(
     reconnect?.routing?.models.map((m) => m.id).join(", ") ?? "",
   );
@@ -149,9 +157,12 @@ export function AiProviderSetup({
   });
   const agentsView = useQueryView(agents);
   const label = providerLabel ?? providers.find((p) => p.id === provider)?.name ?? (provider === "github" ? "GitHub Copilot" : "provider");
-  const advanced = reconnect ? Boolean(reconnect.routing) : ["openrouter", "bedrock", "gateway", "local"].includes(provider ?? "");
+  const advanced = reconnect ? Boolean(reconnect.routing) : ["openrouter", "bedrock", "gateway", "local", "azure_foundry"].includes(provider ?? "");
+  // Azure AI Foundry stores no key: Paperclip's Foundry proxy uses this host's Azure CLI sign-in.
+  const foundry = provider === "azure_foundry";
+  const storesKey = !foundry && auth !== "none";
   const nativeProvider: AiProvider =
-    provider === "bedrock"
+    provider === "bedrock" || foundry
       ? "anthropic"
       : provider === "gateway" || provider === "local"
         ? protocol === "messages"
@@ -191,13 +202,15 @@ export function AiProviderSetup({
         reconnect?.routing ??
         aiProviderRoutingSchema.parse({
           kind: provider,
-          protocol: provider === "bedrock" ? "bedrock" : protocol,
-          auth: provider === "openrouter" ? "bearer" : auth,
+          protocol: provider === "bedrock" ? "bedrock" : foundry ? "messages" : protocol,
+          auth: provider === "openrouter" ? "bearer" : foundry ? "azure_cli" : auth,
           ...(provider === "bedrock"
             ? { region }
             : provider === "gateway" || provider === "local"
               ? { baseUrl }
-              : {}),
+              : foundry
+                ? { baseUrl: baseUrl.trim(), ...(tenantId.trim() ? { tenantId: tenantId.trim() } : {}) }
+                : {}),
           models: models
             .split(",")
             .map((id) => id.trim())
@@ -215,7 +228,7 @@ export function AiProviderSetup({
           agentIds: [...agentIds],
           connectionId: reconnect?.id,
           routing,
-          ...(auth !== "none" ? { apiKey } : {}),
+          ...(storesKey ? { apiKey } : {}),
         }),
       );
     },
@@ -236,9 +249,9 @@ export function AiProviderSetup({
       .filter(p => advancedFilter === undefined || ("advanced" in p) === advancedFilter)
       .map(p => ({
         ...p,
-        icon: p.id === "gateway" || p.id === "local" ? (
+        icon: p.id === "gateway" || p.id === "local" || p.id === "azure_foundry" ? (
           <span className="flex size-9 items-center justify-center rounded-lg bg-muted">
-            {p.id === "gateway" ? <Network className="size-5" /> : <Monitor className="size-5" />}
+            {p.id === "gateway" ? <Network className="size-5" /> : p.id === "azure_foundry" ? <Cloud className="size-5" /> : <Monitor className="size-5" />}
           </span>
         ) : <AppLogo name={p.name} brandKey={aiConnectionCatalogSlug(p.id)} />,
       }));
@@ -253,16 +266,17 @@ export function AiProviderSetup({
   }
   const modelSettings = (
     <label className="block space-y-2 text-xs text-muted-foreground">
-      Model IDs (comma separated)
+      {foundry ? "Deployment names (comma separated)" : "Model IDs (comma separated)"}
       <Input
-        aria-label="Model IDs"
+        aria-label={foundry ? "Deployment names" : "Model IDs"}
         value={models}
         onChange={(e) => setModels(e.target.value)}
         disabled={Boolean(reconnect)}
       />
       <span className="block">
-        Use the provider’s model ID or your gateway’s alias. You can
-        also enter one on the agent.
+        {foundry
+          ? "The Foundry deployments agents may use, such as claude-sonnet-5-5. Agents choose one as their model."
+          : "Use the provider’s model ID or your gateway’s alias. You can also enter one on the agent."}
       </span>
     </label>
   );
@@ -272,9 +286,9 @@ export function AiProviderSetup({
       companyId={companyId}
       extra={advanced ? modelSettings : undefined}
       agents={agents.data ?? []}
-      sentence={connectionDefaultSummarySentence({ grantKind: ownership === "shared" ? "organization" : "user", authKind: auth === "none" ? "none" : "api_key", installChoice: allAgents ? "all" : "specific", installCount: agentIds.size })}
+      sentence={connectionDefaultSummarySentence({ grantKind: ownership === "shared" ? "organization" : "user", authKind: storesKey ? "api_key" : "none", installChoice: allAgents ? "all" : "specific", installCount: agentIds.size })}
       capabilities={{ canCreateOrganizationGrant: canManageConnections, canSetCompanyInstall: canManageConnections }}
-      authKind={auth === "none" ? "none" : "api_key"}
+      authKind={storesKey ? "api_key" : "none"}
       grantKind={ownership === "shared" ? "organization" : "user"}
       grantKinds={["user", "organization"]}
       setGrantKind={kind => setOwnership(kind === "organization" ? "shared" : "personal")}
@@ -346,7 +360,39 @@ export function AiProviderSetup({
             save.mutate();
           }}
         >
-          {providerGrid && provider && <AccountProviderTiles source={{ id: provider, label, icon: provider === "gateway" ? <Network /> : provider === "local" ? <Monitor /> : <AppLogo name={label} brandKey={aiConnectionCatalogSlug(provider)} /> }} mode={provider === "gateway" || provider === "local" ? "advanced" : "api"} onOtherModels={cancel} />}
+          {providerGrid && provider && <AccountProviderTiles source={{ id: provider, label, icon: provider === "gateway" ? <Network /> : provider === "local" ? <Monitor /> : foundry ? <Cloud /> : <AppLogo name={label} brandKey={aiConnectionCatalogSlug(provider)} /> }} mode={provider === "gateway" || provider === "local" || foundry ? "advanced" : "api"} onOtherModels={cancel} />}
+          {foundry && (
+            <>
+              <label className="block space-y-2 text-xs text-muted-foreground">
+                Foundry resource endpoint
+                <Input
+                  aria-label="Foundry resource endpoint"
+                  placeholder="https://<resource>.services.ai.azure.com"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  disabled={Boolean(reconnect)}
+                />
+                <span className="block">The resource root, not a project URL.</span>
+              </label>
+              <label className="block space-y-2 text-xs text-muted-foreground">
+                Entra tenant (optional)
+                <Input
+                  aria-label="Entra tenant"
+                  placeholder="Tenant ID or domain"
+                  value={tenantId}
+                  onChange={(e) => setTenantId(e.target.value)}
+                  disabled={Boolean(reconnect)}
+                />
+                <span className="block">Only needed when the Azure CLI on this host is signed in to several tenants.</span>
+              </label>
+              <p className="text-xs text-muted-foreground">
+                Paperclip authenticates to Foundry with the Azure CLI sign-in of the account that runs this Paperclip
+                server, so run <code>az login</code> there first. Agents never receive that sign-in; they reach Foundry
+                through Paperclip. The signed-in identity needs the Cognitive Services User role on the resource, and
+                agents using this connection must run in a local environment.
+              </p>
+            </>
+          )}
           {(provider === "gateway" || provider === "local") && (
             <>
               <label className="block space-y-2 text-xs text-muted-foreground">
@@ -403,7 +449,7 @@ export function AiProviderSetup({
               />
             </label>
           )}
-          {provider !== "openrouter" && (
+          {provider !== "openrouter" && !foundry && (
             <label className="block space-y-2 text-xs text-muted-foreground">
               Authentication
               <Select
@@ -435,7 +481,7 @@ export function AiProviderSetup({
             </label>
           )}
           {
-            auth !== "none" && (
+            storesKey && (
               <label className="block space-y-2 text-xs text-muted-foreground">
                 API key
                 <Input
@@ -475,7 +521,8 @@ export function AiProviderSetup({
               disabled={
                 save.isPending || accounts.isPending || accountsView.kind === "reconnecting" || accountsView.kind === "error" ||
                 (!reconnect && ownership === "shared" && !allAgents && agentIds.size === 0) ||
-                (auth !== "none" && !apiKey.trim())
+                (storesKey && !apiKey.trim()) ||
+                (foundry && (!baseUrl.trim() || !models.trim()))
               }
             >
               {save.isPending
