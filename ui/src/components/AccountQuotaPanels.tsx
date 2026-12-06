@@ -1,4 +1,4 @@
-import type { ProviderQuotaResult } from "@paperclipai/shared";
+import { AZURE_FOUNDRY_QUOTA_SOURCE, type ProviderQuotaResult } from "@paperclipai/shared";
 import { formatDateTime } from "../lib/utils";
 import { QuotaBar } from "./QuotaBar";
 import { quotaUnavailableMessage } from "../lib/quota-refresh";
@@ -26,7 +26,9 @@ export function AccountQuotaPanels({
             <p className="text-sm text-muted-foreground">
               {account.errorFamily === "credentials_unavailable"
                 ? "Connect or reconnect a subscription in AI connections to view its quota."
-                : quotaUnavailableMessage(account.windows.length > 0)}
+                : account.errorFamily === "connection_unavailable"
+                  ? "Reconnect or enable this AI connection in AI connections to use it."
+                  : quotaUnavailableMessage(account.windows.length > 0)}
             </p>
           )}
           {account.windows.map((window, index) => window.usedPercent == null ? (
@@ -58,7 +60,8 @@ export function AccountQuotaPanels({
           ))}
           {account.capturedAt && (
             <p className="text-xs font-mono text-muted-foreground">
-              Last checked {formatDateTime(account.capturedAt)}
+              {/* Foundry limits are read from agents' own requests, not fetched by a check. */}
+              {account.source === AZURE_FOUNDRY_QUOTA_SOURCE ? "Last observed" : "Last checked"} {formatDateTime(account.capturedAt)}
             </p>
           )}
         </section>
