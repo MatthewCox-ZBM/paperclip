@@ -25,6 +25,30 @@ const reply = (token: string, expiresOnSeconds: number) =>
 const HOUR = 3600;
 
 describe.skipIf(process.platform === "win32")("Azure CLI token source", () => {
+  it("remembers a failed sign-in briefly, rechecks on request, and records each outcome", async () => {
+    const nowMs = 1_800_000_000_000;
+    // Signed out until the test creates the signed-in marker, as `az login` would.
+    const az = await fakeAz(`if [ -f "$(dirname "$0")/signed-in" ]; then ${reply("entra-token-after-login", nowMs / 1000 + HOUR)}; else echo "AADSTS700082: The refresh token has expired" >&2; exit 1; fi`);
+    let now = nowMs;
+    const source = createAzureCliTokenSource({ command: az.command, now: () => now });
+    expect(source.signInState?.()).toBeUndefined();
+
+    await expect(source.getToken()).rejects.toMatchObject({ code: "azure_cli_signed_out" });
+    expect(source.signInState?.()).toMatchObject({ state: "unavailable", code: "azure_cli_signed_out", observedAt: nowMs });
+    // Within 30 seconds the failure is repeated without starting az again.
+    now += 10_000;
+    await expect(source.getToken()).rejects.toMatchObject({ code: "azure_cli_signed_out" });
+    expect(await az.runs()).toHaveLength(1);
+
+    // An operator signs in; a recheck notices at once, and the state follows.
+    await writeFile(path.join(path.dirname(az.command), "signed-in"), "");
+    expect(await source.getToken(undefined, { recheck: true })).toBe("entra-token-after-login");
+    expect(source.signInState?.()).toMatchObject({ state: "signed_in", expiresOnTimestamp: nowMs + HOUR * 1000 });
+    expect(await az.runs()).toHaveLength(2);
+    // No message az printed is ever kept.
+    expect(JSON.stringify(source.signInState?.())).not.toContain("AADSTS");
+  });
+
   it("asks az for a Foundry-scoped token, with the tenant when given, and reuses it until it nears expiry", async () => {
     const nowMs = 1_800_000_000_000;
     const az = await fakeAz(reply("entra-token-secret", nowMs / 1000 + HOUR));

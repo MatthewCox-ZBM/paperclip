@@ -1,6 +1,8 @@
 // Entra ID tokens for Azure AI Foundry from the Azure CLI sign-in of the account that runs this Paperclip server.
-// Only Paperclip's Foundry proxy calls this; no agent receives the sign-in, its config directory, or `az`.
-// Tokens are cached per tenant and replaced before they expire, so most requests never start `az`.
+// Only this server uses them (the Foundry proxy, and its own fast responses, decisions, and prompt injection checks);
+// no agent receives the sign-in, its config directory, or `az`. Tokens are cached per tenant and replaced before they
+// expire, so most requests never start `az`. A cached token keeps working after the sign-in itself expires, until the
+// token does; the first refresh after that fails, and the failure is what reveals an expired sign-in.
 import { execFile } from "node:child_process";
 
 /** The Entra scope Foundry's model endpoints accept, including Claude at `/anthropic/v1/messages`. */
@@ -9,6 +11,8 @@ export const FOUNDRY_TOKEN_SCOPE = "https://cognitiveservices.azure.com/.default
 /** Replace a cached token this long before it expires, so none expires in flight. */
 const REFRESH_MARGIN_MS = 5 * 60_000;
 const CLI_TIMEOUT_MS = 20_000;
+/** A failure is answered from memory this long, so a signed-out host does not start `az` for every request. */
+const FAILURE_MEMORY_MS = 30_000;
 
 export type AzureCliTokenErrorCode = "azure_cli_missing" | "azure_cli_signed_out" | "azure_cli_timeout" | "azure_cli_invalid_response";
 
@@ -24,11 +28,21 @@ export interface AzureCliToken {
   expiresOnTimestamp: number;
 }
 
+/** What the last attempt for a tenant showed, without starting `az`. */
+export type AzureCliSignInState =
+  | { state: "signed_in"; observedAt: number; expiresOnTimestamp: number }
+  | { state: "unavailable"; observedAt: number; code: AzureCliTokenErrorCode; message: string };
+
 export interface AzureCliTokenSource {
-  /** A Foundry token for `tenantId` (the CLI's current tenant when absent), from the cache while it has over five minutes left. */
-  getToken(tenantId?: string): Promise<string>;
+  /**
+   * A Foundry token for `tenantId` (the CLI's current tenant when absent), from the cache while it has over five
+   * minutes left. A failure in the last 30 seconds is repeated without starting `az`, unless `recheck` is set.
+   */
+  getToken(tenantId?: string, options?: { recheck?: boolean }): Promise<string>;
   /** Drops `token` after Foundry refused it, so the next request gets a new one. */
   forget(token: string, tenantId?: string): void;
+  /** The last attempt's outcome for `tenantId`; undefined before any attempt. Never starts `az`. */
+  signInState?(tenantId?: string): AzureCliSignInState | undefined;
 }
 
 export interface AzureCliTokenSourceOptions {
@@ -90,6 +104,8 @@ function parseToken(stdout: string): AzureCliToken {
 interface CachedToken {
   token?: AzureCliToken;
   pending?: Promise<AzureCliToken>;
+  failure?: { error: AzureCliTokenError; at: number };
+  state?: AzureCliSignInState;
 }
 
 export function createAzureCliTokenSource(options: AzureCliTokenSourceOptions = {}): AzureCliTokenSource {
@@ -107,16 +123,26 @@ export function createAzureCliTokenSource(options: AzureCliTokenSourceOptions = 
     return cached;
   };
   return {
-    async getToken(tenantId) {
+    async getToken(tenantId, options = {}) {
       const cached = cacheFor(tenantId);
       if (cached.token && cached.token.expiresOnTimestamp - now() > REFRESH_MARGIN_MS) return cached.token.token;
+      if (cached.failure && !options.recheck && now() - cached.failure.at < FAILURE_MEMORY_MS) throw cached.failure.error;
       // Concurrent requests share one `az` run.
       cached.pending ??= (async () => {
         try {
           const args = ["account", "get-access-token", "--output", "json", "--scope", FOUNDRY_TOKEN_SCOPE, ...(tenantId ? ["--tenant", tenantId] : [])];
           const token = parseToken(await runAz(command, args, timeoutMs));
           cached.token = token;
+          cached.failure = undefined;
+          cached.state = { state: "signed_in", observedAt: now(), expiresOnTimestamp: token.expiresOnTimestamp };
           return token;
+        } catch (error) {
+          if (error instanceof AzureCliTokenError) {
+            cached.token = undefined;
+            cached.failure = { error, at: now() };
+            cached.state = { state: "unavailable", observedAt: now(), code: error.code, message: error.message };
+          }
+          throw error;
         } finally {
           cached.pending = undefined;
         }
@@ -127,6 +153,9 @@ export function createAzureCliTokenSource(options: AzureCliTokenSourceOptions = 
       const cached = caches.get(tenantId ?? "");
       if (cached?.token?.token === token) cached.token = undefined;
     },
+    signInState(tenantId) {
+      return caches.get(tenantId ?? "")?.state;
+    },
   };
 }
 
@@ -136,4 +165,9 @@ let defaultSource: AzureCliTokenSource | undefined;
 export function getDefaultAzureCliTokenSource(): AzureCliTokenSource {
   defaultSource ??= createAzureCliTokenSource();
   return defaultSource;
+}
+
+/** Test hook: replace the process's token source (or restore a fresh one), so tests never run the host's `az`. */
+export function setDefaultAzureCliTokenSourceForTests(source?: AzureCliTokenSource): void {
+  defaultSource = source;
 }
