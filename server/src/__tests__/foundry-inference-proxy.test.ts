@@ -192,7 +192,7 @@ describe("Azure AI Foundry inference proxy", () => {
   it("reports the host's Azure CLI, an unreachable resource, and a redirect without detail from either", async () => {
     const { token } = issueFoundryProxyAccess(grant, env);
     const signedOut: AzureCliTokenSource = {
-      getToken: async () => { throw new AzureCliTokenError("azure_cli_signed_out", "The Azure CLI on the Paperclip host could not issue a Foundry token. Sign in there with az login."); },
+      getToken: async () => { throw new AzureCliTokenError("azure_cli_signed_out", "The Azure CLI on the Paperclip host could not issue a token. Sign in there with az login."); },
       forget: () => undefined,
     };
     const noAz = await startProxy({ tokens: signedOut });

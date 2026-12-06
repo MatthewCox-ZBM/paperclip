@@ -2,7 +2,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { AzureCliTokenError, createAzureCliTokenSource, FOUNDRY_TOKEN_SCOPE } from "../services/azure-cli-token.js";
+import { AZURE_MANAGEMENT_TOKEN_SCOPE, AzureCliTokenError, createAzureCliTokenSource, FOUNDRY_TOKEN_SCOPE } from "../services/azure-cli-token.js";
 
 const made: string[] = [];
 afterAll(async () => {
@@ -64,6 +64,13 @@ describe.skipIf(process.platform === "win32")("Azure CLI token source", () => {
     // Each tenant has its own token; the CLI's current tenant passes no --tenant.
     await source.getToken();
     expect((await az.runs())[2]).toBe(`account get-access-token --output json --scope ${FOUNDRY_TOKEN_SCOPE}`);
+  });
+
+  it("issues tokens for another scope, such as Azure Resource Manager's for cost imports", async () => {
+    const az = await fakeAz(reply("management-token", Math.floor(Date.now() / 1000) + HOUR));
+    const source = createAzureCliTokenSource({ command: az.command, scope: AZURE_MANAGEMENT_TOKEN_SCOPE });
+    expect(await source.getToken("contoso.onmicrosoft.com")).toBe("management-token");
+    expect(await az.runs()).toEqual([`account get-access-token --output json --scope ${AZURE_MANAGEMENT_TOKEN_SCOPE} --tenant contoso.onmicrosoft.com`]);
   });
 
   it("shares one az run among concurrent requests, and forgets a token Foundry refused", async () => {
