@@ -16,7 +16,8 @@ function limitLabel(window: AiConnectionUsageLimit) {
   const label = window.label.replace(/\b(\d+(?:\.\d+)?) hour limit\b/i, "$1h").replace(/\bweekly limit\b/i, "Weekly");
   if (window.windowDurationSeconds == null) return label;
   const hours = window.windowDurationSeconds / 3600;
-  const period = hours === 168 ? "Weekly" : `${usageNumber(hours)}h`;
+  // Sub-hour windows, such as Azure AI Foundry's per-minute limits, read in minutes.
+  const period = hours === 168 ? "Weekly" : hours < 1 ? `${usageNumber(window.windowDurationSeconds / 60)}m` : `${usageNumber(hours)}h`;
   if (/\b(?:Primary|Secondary)$/.test(label)) return `${label} · ${period}`;
   if ((hours === 168 && /weekly/i.test(label)) || label.split(/[\s·()]+/).includes(period)) return label;
   return `${label} · ${period}`;
@@ -77,7 +78,7 @@ export function AiConnectionUsagePanel({ account, observation, cachedOnly = fals
   const probe = useMutation({
     mutationFn: () => aiConnectionsApi.probeUsage(account.companyId, account.id, account.grantId),
   });
-  const supported = supportsAiConnectionUsage(account.provider, account.method);
+  const supported = supportsAiConnectionUsage(account);
   const usage = cachedOnly ? observation : probe.isSuccess ? probe.data : undefined;
   return (
     <section aria-label="Account usage limits" className="space-y-3">

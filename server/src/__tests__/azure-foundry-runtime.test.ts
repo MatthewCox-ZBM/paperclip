@@ -143,8 +143,21 @@ it("shows each Foundry deployment's observed rate limits as an Anthropic quota a
   ]);
   expect(JSON.stringify(results)).not.toContain("services.ai.azure.com");
 
+  // Check usage reports the same observation, per deployment, without a credential or a provider call.
+  const service = aiConnectionService(db);
+  expect((await service.list(quotaCompanyId, owner)).find(connection => connection.id === saved.connectionId)?.usageProbeSupported).toBe(true);
+  const usage = await service.probeUsage(quotaCompanyId, owner, saved.connectionId);
+  expect(usage).toMatchObject({ status: "ok", provider: "anthropic", method: "api_key", source: "azure-foundry-rate-limits" });
+  expect(usage.limits.map(limit => [limit.id, limit.scope, limit.used, limit.limit, limit.limitReached])).toEqual([
+    ["claude-haiku-5-5:tokens", "claude-haiku-5-5", 143_250, 573_000, false],
+    ["claude-haiku-5-5:requests", "claude-haiku-5-5", 1, 573, false],
+  ]);
+
   await db.update(toolConnections).set({ enabled: false }).where(eq(toolConnections.id, saved.connectionId));
   expect((await fetchCompanyQuotaWindows(db, quotaCompanyId, owner))[1]).toMatchObject({
     provider: "anthropic", ok: false, errorFamily: "connection_unavailable",
+  });
+  expect(await aiConnectionService(db).probeUsage(quotaCompanyId, owner, saved.connectionId)).toMatchObject({
+    status: "unavailable", errorCode: "connection_unavailable", limits: [],
   });
 }, 60_000);

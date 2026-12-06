@@ -1,4 +1,4 @@
-import type { AiAuthMethod, AiProvider } from "./ai-connections.js";
+import type { AiAuthMethod, AiConnectionMetadata, AiProvider } from "./ai-connections.js";
 
 /** A provider observation, never an estimate from Paperclip's run costs. */
 export interface AiConnectionUsageLimit {
@@ -48,8 +48,13 @@ export interface AiConnectionUsage {
   message?: string;
 }
 
-export function supportsAiConnectionUsage(provider: AiProvider, method: AiAuthMethod): boolean {
-  return method === "subscription"
-    ? provider === "openai" || provider === "anthropic" || provider === "xai"
-    : provider === "openrouter";
+/**
+ * Whether Check usage can report a connection's limits: from the provider's usage API, or for Azure AI Foundry from
+ * the per-minute limits Paperclip's Foundry proxy observed on agents' requests.
+ */
+export function supportsAiConnectionUsage(connection: Pick<AiConnectionMetadata, "provider" | "method" | "routing">): boolean {
+  if (connection.routing?.kind === "azure_foundry") return true;
+  return connection.method === "subscription"
+    ? connection.provider === "openai" || connection.provider === "anthropic" || connection.provider === "xai"
+    : connection.provider === "openrouter";
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { foundryQuotaWindows, recordFoundryRateLimits, resetFoundryRateLimits } from "../services/foundry-rate-limits.js";
+import { foundryConnectionUsage, foundryQuotaWindows, recordFoundryRateLimits, resetFoundryRateLimits } from "../services/foundry-rate-limits.js";
 
 // The header set an Azure AI Foundry Claude deployment returned on 2026-12-05.
 const foundryHeaders = (overrides: Record<string, string> = {}) => new Headers({
@@ -83,5 +83,44 @@ describe("Foundry rate limits", () => {
     expect(foundryQuotaWindows("conn-1", ["claude-haiku-5-5"], at).windows[0]).toEqual({
       label: "claude-haiku-5-5 · tokens/min", usedPercent: 0, resetsAt: "2026-12-05T12:01:00.000Z", valueLabel: "573,000 of 573,000 tokens left",
     });
+  });
+});
+
+describe("Foundry usage for Check usage", () => {
+  it("reports each observed deployment's per-minute limits, scoped to the deployment, and leaves out unseen ones", () => {
+    recordFoundryRateLimits("conn-1", "claude-haiku-5-5", foundryHeaders(), at);
+
+    expect(foundryConnectionUsage("conn-1", ["claude-haiku-5-5", "claude-sonnet-5-5"], at + 10_000)).toEqual({
+      status: "ok",
+      checkedAt: "2026-12-05T12:00:10.000Z",
+      source: "azure-foundry-rate-limits",
+      planType: null,
+      overage: null,
+      limits: [
+        {
+          id: "claude-haiku-5-5:tokens", label: "claude-haiku-5-5 · tokens", scope: "claude-haiku-5-5", windowDurationSeconds: 60,
+          resetsAt: "2026-12-05T12:01:00.000Z", usedPercent: 25, remainingPercent: 75,
+          used: 143_250, limit: 573_000, remaining: 429_750, unit: "tokens", limitReached: false, allowed: null,
+        },
+        {
+          id: "claude-haiku-5-5:requests", label: "claude-haiku-5-5 · requests", scope: "claude-haiku-5-5", windowDurationSeconds: 60,
+          resetsAt: "2026-12-05T12:01:00.000Z", usedPercent: 0.2, remainingPercent: 99.8,
+          used: 1, limit: 573, remaining: 572, unit: "requests", limitReached: false, allowed: null,
+        },
+      ],
+    });
+  });
+
+  it("marks an exhausted allowance as reached, and keeps only the limit of a reading older than its window", () => {
+    recordFoundryRateLimits("conn-1", "claude-haiku-5-5", foundryHeaders({ "x-ratelimit-remaining-tokens": "0" }), at);
+    expect(foundryConnectionUsage("conn-1", [], at).limits[0]).toMatchObject({ usedPercent: 100, remaining: 0, limitReached: true });
+
+    expect(foundryConnectionUsage("conn-1", [], at + 61_000).limits[0]).toMatchObject({
+      limit: 573_000, used: null, remaining: null, usedPercent: null, remainingPercent: null, limitReached: null, resetsAt: null,
+    });
+  });
+
+  it("reports no limits for a connection no agent has used", () => {
+    expect(foundryConnectionUsage("conn-1", ["claude-haiku-5-5"], at)).toMatchObject({ status: "ok", limits: [] });
   });
 });

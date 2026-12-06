@@ -3,7 +3,7 @@
 // period, and the deployment in x-ratelimit-key), so the proxy records them for free and the Costs page shows them as
 // quota windows. Observations live in this server process only; after a restart a deployment reads as not observed
 // until its next request.
-import type { QuotaWindow } from "@paperclipai/shared";
+import { AZURE_FOUNDRY_QUOTA_SOURCE, type AiConnectionUsage, type AiConnectionUsageLimit, type QuotaWindow } from "@paperclipai/shared";
 
 interface Allowance {
   limit: number;
@@ -47,22 +47,32 @@ export function recordFoundryRateLimits(connectionId: string, requestedDeploymen
   byDeployment.set(deployment, { deployment, observedAt: now, ...(tokens ? { tokens } : {}), ...(requests ? { requests } : {}) });
 }
 
-const count = (value: number) => Math.round(value).toLocaleString("en-US");
-
-function window(deployment: string, unit: "tokens" | "requests", seen: Allowance | undefined, observedAt: number, now: number): QuotaWindow | null {
-  if (!seen) return null;
-  const label = `${deployment} · ${unit}/min`;
-  // A reading older than its window says nothing about this window's use; show only the limit.
-  if (now - observedAt > seen.renewalSeconds * 1000) {
-    return { label, usedPercent: null, resetsAt: null, valueLabel: `Limit ${count(seen.limit)} ${unit}/min` };
-  }
-  return {
-    label,
-    usedPercent: Math.round(((seen.limit - seen.remaining) / seen.limit) * 1000) / 10,
-    resetsAt: new Date(observedAt + seen.renewalSeconds * 1000).toISOString(),
-    valueLabel: `${count(seen.remaining)} of ${count(seen.limit)} ${unit} left`,
-  };
+const UNITS = ["tokens", "requests"] as const;
+type Unit = (typeof UNITS)[number];
+interface Reading {
+  unit: Unit;
+  allowance: Allowance;
+  observedAt: number;
+  /** False once the reading is older than its window: it then says nothing about this window's use. */
+  current: boolean;
 }
+
+/** Each deployment to show, configured ones first, with the readings of its latest observation (none if unseen). */
+function deploymentReadings(connectionId: string, deployments: string[], now: number) {
+  const seen = observations.get(connectionId);
+  return [...new Set([...deployments, ...(seen?.keys() ?? [])])].map((deployment) => {
+    const observation = seen?.get(deployment);
+    const readings = observation ? UNITS.flatMap((unit): Reading[] => {
+      const allowance = observation[unit];
+      return allowance ? [{ unit, allowance, observedAt: observation.observedAt, current: now - observation.observedAt <= allowance.renewalSeconds * 1000 }] : [];
+    }) : [];
+    return { deployment, observedAt: observation?.observedAt, readings };
+  });
+}
+
+const count = (value: number) => Math.round(value).toLocaleString("en-US");
+const percent = (part: number, whole: number) => Math.round((part / whole) * 1000) / 10;
+const resetsAt = (reading: Reading) => new Date(reading.observedAt + reading.allowance.renewalSeconds * 1000).toISOString();
 
 /**
  * Quota windows for one connection: tokens and requests per minute for each configured deployment, from the latest
@@ -70,18 +80,53 @@ function window(deployment: string, unit: "tokens" | "requests", seen: Allowance
  * its name and no figures.
  */
 export function foundryQuotaWindows(connectionId: string, deployments: string[], now = Date.now()): { windows: QuotaWindow[]; capturedAt?: string } {
-  const seen = observations.get(connectionId);
-  const names = [...new Set([...deployments, ...(seen?.keys() ?? [])])];
   let latest: number | undefined;
-  const windows = names.flatMap((deployment): QuotaWindow[] => {
-    const observation = seen?.get(deployment);
+  const windows = deploymentReadings(connectionId, deployments, now).flatMap(({ deployment, observedAt, readings }): QuotaWindow[] => {
     // Limits appear after an agent's first request to the deployment.
-    if (!observation) return [{ label: deployment, usedPercent: null, resetsAt: null, valueLabel: "Not observed yet" }];
-    latest = Math.max(latest ?? 0, observation.observedAt);
-    return [window(deployment, "tokens", observation.tokens, observation.observedAt, now), window(deployment, "requests", observation.requests, observation.observedAt, now)]
-      .filter((entry): entry is QuotaWindow => entry !== null);
+    if (observedAt === undefined) return [{ label: deployment, usedPercent: null, resetsAt: null, valueLabel: "Not observed yet" }];
+    latest = Math.max(latest ?? 0, observedAt);
+    return readings.map((reading) => {
+      const { unit, allowance, current } = reading;
+      const label = `${deployment} · ${unit}/min`;
+      if (!current) return { label, usedPercent: null, resetsAt: null, valueLabel: `Limit ${count(allowance.limit)} ${unit}/min` };
+      return {
+        label,
+        usedPercent: percent(allowance.limit - allowance.remaining, allowance.limit),
+        resetsAt: resetsAt(reading),
+        valueLabel: `${count(allowance.remaining)} of ${count(allowance.limit)} ${unit} left`,
+      };
+    });
   });
   return { windows, ...(latest !== undefined ? { capturedAt: new Date(latest).toISOString() } : {}) };
+}
+
+/**
+ * Check usage for one connection: each observed deployment's per-minute token and request limits, scoped to the
+ * deployment. A reading older than its window reports the limit only; a deployment no request has reached yet is
+ * left out, so a connection agents have not used reports no limits.
+ */
+export function foundryConnectionUsage(connectionId: string, deployments: string[], now = Date.now()):
+  Pick<AiConnectionUsage, "status" | "checkedAt" | "source" | "planType" | "limits" | "overage"> {
+  const limits = deploymentReadings(connectionId, deployments, now).flatMap(({ deployment, readings }) =>
+    readings.map((reading): AiConnectionUsageLimit => {
+      const { unit, allowance, current } = reading;
+      return {
+        id: `${deployment}:${unit}`,
+        label: `${deployment} · ${unit}`,
+        scope: deployment,
+        windowDurationSeconds: allowance.renewalSeconds,
+        resetsAt: current ? resetsAt(reading) : null,
+        usedPercent: current ? percent(allowance.limit - allowance.remaining, allowance.limit) : null,
+        remainingPercent: current ? percent(allowance.remaining, allowance.limit) : null,
+        used: current ? allowance.limit - allowance.remaining : null,
+        limit: allowance.limit,
+        remaining: current ? allowance.remaining : null,
+        unit,
+        limitReached: current ? allowance.remaining === 0 : null,
+        allowed: null,
+      };
+    }));
+  return { status: "ok", checkedAt: new Date(now).toISOString(), source: AZURE_FOUNDRY_QUOTA_SOURCE, planType: null, limits, overage: null };
 }
 
 /** Test hook: forget every observation. */

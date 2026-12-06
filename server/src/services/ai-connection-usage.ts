@@ -332,7 +332,8 @@ export async function probeAiConnectionUsage(
   options: { request?: typeof fetch } = {},
 ): Promise<Omit<AiConnectionUsage, "connectionId" | "grantId">> {
   const base = { ...metadata, checkedAt: new Date().toISOString(), source: null, planType: null, limits: [], overage: null };
-  if (metadata.provider === "google" || metadata.provider === "github" || !supportsAiConnectionUsage(metadata.provider, metadata.method)) {
+  // Azure AI Foundry has no usage API; aiConnectionService.probeUsage reports the Foundry proxy's observations instead.
+  if (metadata.provider === "google" || metadata.provider === "github" || metadata.routing?.kind === "azure_foundry" || !supportsAiConnectionUsage(metadata)) {
     return { ...base, status: "unsupported", errorCode: "unsupported", message: messages.unsupported };
   }
   try {
