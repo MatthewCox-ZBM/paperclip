@@ -32,7 +32,10 @@ async function foundryQuotaResults(service: ReturnType<typeof aiConnectionServic
       accountLabel: `${connection.name} · Azure AI Foundry`,
       source: AZURE_FOUNDRY_QUOTA_SOURCE,
       ok: connected,
-      ...(connected ? {} : { errorFamily: "connection_unavailable", error: "Reconnect or enable this AI connection to use it." }),
+      // The summary names the host's Azure CLI sign-in when that, not the connection, is what failed.
+      ...(connected ? {} : connection.unavailableReason
+        ? { errorFamily: "azure_cli_unavailable", error: connection.unavailableReason }
+        : { errorFamily: "connection_unavailable", error: "Reconnect or enable this AI connection to use it." }),
       windows,
       ...(capturedAt ? { capturedAt } : {}),
     }];

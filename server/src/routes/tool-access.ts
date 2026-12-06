@@ -2,6 +2,7 @@ import { isCrossSiteOAuthCallbackNavigation, oauthCallbackInterstitialHtml } fro
 import { normalizeOAuthProviderError } from "../services/tool-access/oauth/provider-errors.js";
 import { aiConnectionRouterPluginKey, isSamePaperclipInstance, paperclipPeerFromMcpUrl } from "@paperclipai/shared";
 import { aiConnectionRouterService } from "../services/ai-connection-router.js";
+import { withFoundryHostHealth } from "../services/foundry-host-sign-in.js";
 import { loadPluginAppCatalog } from "../services/plugin-app-catalog.js";
 import { composioAppSetupSchema, composioAppsRefreshSchema, composioAppsSyncSchema, composioAppAccountSchema } from "@paperclipai/shared";
 import { aggregatorAppsSyncSchema, aggregatorAppsRefreshSchema, arcadeDiscoverySetupSchema } from "@paperclipai/shared/aggregator-apps";
@@ -2022,7 +2023,8 @@ function connectorEnrollmentPrincipal(req: Request): string {
     assertBoardOrAgent(req);
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    const connections = await svc.listConnections(companyId, connectionRequestUserId(req) ?? undefined);
+    // Azure AI Foundry connections show this host's Azure CLI sign-in, which is never stored on the row.
+    const connections = (await svc.listConnections(companyId, connectionRequestUserId(req) ?? undefined)).map((row) => withFoundryHostHealth(row));
     const canManageConnections = await isToolConnectionManagerQuiet(req, companyId);
     let visible = filterVisibleToolConnections(connections, { userId: connectionRequestUserId(req), canManageConnections });
     if (req.actor.type === "agent") {
@@ -2079,7 +2081,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
       "Tool connection not found",
     );
     if (!connection) return;
-    res.json(connection);
+    res.json(withFoundryHostHealth(connection));
   });
 
   router.post("/tool-connections/:connectionId/railway/ssh", managementGuard("connections:configure", "POST /tool-connections/:connectionId/railway/ssh", { personal: true }), validate(configureRailwaySshSchema), async (req, res) => {

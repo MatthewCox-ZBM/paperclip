@@ -63,6 +63,12 @@ describe("ProviderQuotaCard with Azure AI Foundry rate limits", () => {
     expect(text).not.toContain("subscription");
   });
 
+  it("names the host's Azure CLI sign-in when that is why a Foundry account is unavailable", () => {
+    const text = render([{ ...foundry, ok: false, errorFamily: "azure_cli_unavailable", windows: [] }]).textContent ?? "";
+    expect(text).toContain("The Azure CLI on the Paperclip host is signed out or its sign-in expired. Run az login there.");
+    expect(text).not.toContain("Reconnect");
+  });
+
   it("keeps the Subscription quota heading for subscription accounts", () => {
     const text = render([{ provider: "anthropic", accountKey: "sub", accountLabel: "Claude Max", source: "anthropic-oauth", ok: true, windows: [] }]).textContent ?? "";
     expect(text).toContain("Subscription quota");

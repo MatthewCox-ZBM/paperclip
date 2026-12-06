@@ -53,6 +53,7 @@ import { logActivity } from "./activity-log.js";
 import { secretService } from "./secrets.js";
 import { probeAiConnectionUsage } from "./ai-connection-usage.js";
 import { foundryConnectionUsage } from "./foundry-rate-limits.js";
+import { checkFoundryHostSignIn, foundryHostUnavailableReason } from "./foundry-host-sign-in.js";
 import { probeAiAccountIdentity } from "./ai-account-identity.js";
 import { emitModelConnectedAfterCommit } from "./product-telemetry.js";
 
@@ -149,6 +150,8 @@ export function aiConnectionService(db: Db) {
       const needsReconnect = aiSubscriptionNeedsIsolatedLogin(connection.config);
       if (!canUseCredential(grant, userId, members.filter((m) => m.grantId === grant.id)))
         return [];
+      // A Foundry connection depends on this host's Azure CLI sign-in; its last attempt is read, never retried here.
+      const hostUnavailable = metadata.data.routing?.kind === "azure_foundry" ? foundryHostUnavailableReason(metadata.data.routing) : undefined;
       return [
         {
           id: connection.id,
@@ -158,7 +161,8 @@ export function aiConnectionService(db: Db) {
           usageProbeSupported: supportsAiConnectionUsage(metadata.data),
           name: connection.name,
           accountLabel: grant.providerTenant?.name,
-          ...(needsReconnect ? { unavailableReason: "Reconnect with a separate sign-in to protect your existing terminal login." } : {}),
+          ...(needsReconnect ? { unavailableReason: "Reconnect with a separate sign-in to protect your existing terminal login." }
+            : hostUnavailable ? { unavailableReason: hostUnavailable } : {}),
           ownership:
             grant.kind === "user" ? ("personal" as const) : ("shared" as const),
           ownerUserId: grant.subjectUserId ?? undefined,
@@ -174,7 +178,7 @@ export function aiConnectionService(db: Db) {
                 : grant.status !== "active" ||
                     !connection.enabled ||
                     connection.status !== "active" ||
-                    connection.healthStatus !== "ok" || needsReconnect
+                    connection.healthStatus !== "ok" || needsReconnect || hostUnavailable
                   ? ("needs_attention" as const)
                   : ("connected" as const),
         },
@@ -269,6 +273,15 @@ export function aiConnectionService(db: Db) {
       row.connection.healthStatus !== "ok" || aiSubscriptionNeedsIsolatedLogin(row.connection.config)) {
       return { ...identity, status: "unavailable", checkedAt: new Date().toISOString(), accountLabel: null, organizationLabel: null,
         errorCode: "connection_unavailable", message: "Reconnect or enable this connection to check its account details." };
+    }
+    // A Foundry connection's account is the Paperclip host's Azure CLI sign-in, checked now so an `az login` shows at once.
+    if (metadata.routing?.kind === "azure_foundry") {
+      const signIn = await checkFoundryHostSignIn(metadata.routing);
+      const checkedAt = new Date().toISOString();
+      return signIn.ok
+        ? { ...identity, status: "available", checkedAt, accountLabel: signIn.account, organizationLabel: signIn.tenant,
+          message: `Signed in with the Azure CLI on the Paperclip host.${signIn.expiresAt ? ` The current Foundry token is valid until ${signIn.expiresAt}.` : ""}` }
+        : { ...identity, status: "error", checkedAt, accountLabel: null, organizationLabel: null, errorCode: "authentication_required", message: signIn.message };
     }
     // Unsupported methods must not open their credentials just to report this limit.
     const value = ["anthropic", "openai"].includes(metadata.provider) && metadata.method === "subscription" && !metadata.routing

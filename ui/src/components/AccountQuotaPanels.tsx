@@ -28,6 +28,8 @@ export function AccountQuotaPanels({
                 ? "Connect or reconnect a subscription in AI connections to view its quota."
                 : account.errorFamily === "connection_unavailable"
                   ? "Reconnect or enable this AI connection in AI connections to use it."
+                  : account.errorFamily === "azure_cli_unavailable"
+                    ? "The Azure CLI on the Paperclip host is signed out or its sign-in expired. Run az login there."
                   : quotaUnavailableMessage(account.windows.length > 0)}
             </p>
           )}
