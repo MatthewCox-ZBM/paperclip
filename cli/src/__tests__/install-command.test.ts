@@ -174,6 +174,9 @@ describe("managed install commands", () => {
     expect(runCommand.mock.calls.filter(([command, args]) => command === "corepack" && args.includes("pack"))).toHaveLength(2);
     expect(runCommand.mock.calls.filter(([command, args]) => command === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs"))).toHaveLength(1);
     expect(runCommand.mock.calls.filter(([command, args]) => command === "npm" && args[0] === "pack")).toHaveLength(2);
+    // A bundled package's staged copy is packed without its lifecycle scripts, as a release packs it.
+    const bundledPacks = runCommand.mock.calls.filter(([command, args]) => command === "npm" && args[0] === "pack" && args[1]?.includes("workspace-package-"));
+    expect(bundledPacks.map(([, args]) => args.includes("--ignore-scripts"))).toEqual([true]);
     const installCall = runCommand.mock.calls.find(([command, args]) => command === "npm" && args[0] === "install");
     expect(installCall?.[1].filter((arg) => arg.endsWith(".tgz"))).toHaveLength(4);
   });
@@ -188,7 +191,7 @@ describe("managed install commands", () => {
       file === "corepack" ||
       (file === "npm" && args[0] === "pack") ||
       (file === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs")));
-    expect(buildCalls).toHaveLength(9);
+    expect(buildCalls).toHaveLength(10);
     for (const call of buildCalls) {
       const env = call[2]?.env;
       expect(env, `${call[0]} ${call[1].join(" ")} must run with an explicit env`).toBeDefined();
@@ -196,6 +199,41 @@ describe("managed install commands", () => {
     }
     const uiPackCall = buildCalls.find(([file, , options]) => file === "corepack" && options?.env?.PAPERCLIP_RELEASE_REUSE_UI_DIST === "1");
     expect(uiPackCall).toBeDefined();
+  });
+
+  it("stages the server's UI, the runtime skills, and one version for every package before packing, as a release does", async () => {
+    const sha = "e".repeat(40);
+    const checkoutRunCommand = createGitCheckoutRunCommand(sha);
+    const skillPackages = ["server", "packages/adapters/claude-local", "packages/adapters/codex-local"];
+    let checkout = "";
+    const steps: string[] = [];
+    const runCommand = vi.fn(async (file: string, args: string[], options?: Parameters<CommandRunner>[2]) => {
+      const result = await checkoutRunCommand(file, args, options);
+      if (file === "tar") {
+        checkout = args[args.indexOf("-C") + 1]!;
+        fs.mkdirSync(path.join(checkout, "skills", "paperclip"), { recursive: true });
+        fs.writeFileSync(path.join(checkout, "skills", "paperclip", "SKILL.md"), "skill");
+        for (const dir of skillPackages) fs.mkdirSync(path.join(checkout, dir, "skills", "stale"), { recursive: true });
+      }
+      if (file === "bash") steps.push(args[0]!);
+      if (file === process.execPath && args[0]?.endsWith("release-package-map.mjs")) steps.push(args.slice(1).join(" "));
+      const packs = (file === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs")) || (file === "corepack" && args.includes("pack"));
+      if (packs) {
+        const staged = skillPackages.every((dir) => fs.existsSync(path.join(checkout, dir, "skills", "paperclip", "SKILL.md"))
+          && !fs.existsSync(path.join(checkout, dir, "skills", "stale")));
+        steps.push(`pack with release skills: ${staged}`);
+      }
+      return result;
+    });
+    await installGitPayload("paperclipai/paperclip", sha, runCommand, resolveInstallStorePaths());
+    expect(steps).toEqual([
+      "scripts/build-npm.sh",
+      "scripts/prepare-server-ui-dist.sh",
+      "set-version 0.3.1",
+      "pack with release skills: true",
+      "pack with release skills: true",
+      "pack with release skills: true",
+    ]);
   });
 
   it("resolves the complete server workspace dependency closure in dependency order", () => {

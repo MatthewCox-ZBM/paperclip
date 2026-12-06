@@ -37,6 +37,24 @@ export type CommandRunner = (
 
 type ReleasePackageEntry = { dir: string; name: string };
 
+/** The packages `scripts/release.sh` copies the repository's runtime skills into before it packs them. */
+const RELEASE_SKILL_PACKAGE_DIRS = ["server", "packages/adapters/claude-local", "packages/adapters/codex-local"] as const;
+
+/**
+ * Copies the repository's runtime skills into each package that ships them, as `scripts/release.sh` does. A checkout
+ * without a top-level `skills` directory (an older ref) has none to copy.
+ */
+export function stageReleaseSkills(checkoutPath: string): void {
+  const skills = path.join(checkoutPath, "skills");
+  if (!fs.existsSync(skills)) return;
+  for (const dir of RELEASE_SKILL_PACKAGE_DIRS) {
+    const packageDir = path.join(checkoutPath, dir);
+    if (!fs.existsSync(packageDir)) continue;
+    fs.rmSync(path.join(packageDir, "skills"), { recursive: true, force: true });
+    fs.cpSync(skills, path.join(packageDir, "skills"), { recursive: true });
+  }
+}
+
 export async function runCommandWithDiagnostics(
   file: string,
   args: string[],
@@ -280,8 +298,17 @@ export async function installGitPayload(repo: string, sha: string, runCommand: C
     await runCommand("corepack", ["pnpm", "install", "--frozen-lockfile"], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 32 * 1024 * 1024 });
     await runCommand("bash", ["scripts/build-npm.sh", "--skip-checks", "--skip-typecheck"], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 32 * 1024 * 1024 });
     await runCommand("corepack", ["pnpm", "-r", "--filter", "@paperclipai/server...", "--if-present", "run", "build"], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 32 * 1024 * 1024 });
+    // Stage what a release stages before packing (scripts/release.sh): the server lists `ui-dist` and `skills` among
+    // its files, and the Claude and Codex adapters list `skills`. The server is a bundled package, staged from those
+    // files without running its prepack, so neither would otherwise exist.
+    await runCommand("bash", ["scripts/prepare-server-ui-dist.sh"], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 32 * 1024 * 1024 });
+    stageReleaseSkills(checkoutPath);
     const metadata = JSON.parse(fs.readFileSync(path.join(checkoutPath, "cli", "package.json"), "utf8")) as { version: string };
     const workspacePackages = resolveGitInstallWorkspacePackages(checkoutPath);
+    // Give every published package the CLI's version, as a release does (`release-package-map.mjs set-version`): a
+    // bundled package's manifest pins its workspace dependencies to its own version, so an independently versioned
+    // package such as the plugin SDK would otherwise be pinned to a version no tarball provides.
+    await runCommand(process.execPath, [path.join(checkoutPath, "scripts", "release-package-map.mjs"), "set-version", metadata.version], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 4 * 1024 * 1024 });
     for (const [index, workspacePackage] of workspacePackages.entries()) {
       const packageDir = path.join(checkoutPath, workspacePackage.dir);
       const packageJson = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8")) as { bundleDependencies?: string[]; bundledDependencies?: string[] };
@@ -289,7 +316,9 @@ export async function installGitPayload(repo: string, sha: string, runCommand: C
       if (bundledDependencies.length > 0) {
         const stagedPackage = path.join(stagingRoot, `workspace-package-${index}`);
         await runCommand(process.execPath, [path.join(checkoutPath, "scripts", "prepare-bundled-package.mjs"), packageDir, stagedPackage], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 32 * 1024 * 1024 });
-        await runCommand("npm", ["pack", stagedPackage, "--pack-destination", stagingRoot], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 16 * 1024 * 1024 });
+        // Packed with lifecycle scripts off, as a release packs bundled packages (run_bundled_npm_pack in
+        // scripts/release-lib.sh): the staged copy is already built, and its prepack would run outside the repository.
+        await runCommand("npm", ["pack", stagedPackage, "--pack-destination", stagingRoot, "--ignore-scripts"], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 16 * 1024 * 1024 });
       } else {
         await runCommand("corepack", ["pnpm", "--dir", workspacePackage.dir, "pack", "--pack-destination", stagingRoot], { cwd: checkoutPath, env: buildEnv({ PAPERCLIP_RELEASE_REUSE_UI_DIST: "1" }), maxBuffer: 32 * 1024 * 1024 });
       }
