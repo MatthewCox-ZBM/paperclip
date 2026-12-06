@@ -3198,11 +3198,17 @@ export function agentRoutes(
       const pool = (await aiConnectionRouterService(db).selectable(companyId, responsibleUserForAiRequest(req) ?? "")).find(pool => pool.id === poolId);
       if (!pool) throw unprocessable("Enable an accessible AI connection pool");
       const catalog = new Map<string, { id: string; label: string }>();
+      const routings = await aiConnectionRouterService(db).memberRoutings(companyId, pool.members);
       for (const member of pool.members) {
+        const routing = routings.get(member.binding.connectionId);
         const memberAdapter = member.binding.provider === "openai" ? "codex_local" : member.binding.provider === "anthropic" ? "claude_local" : member.binding.provider === "xai" ? "grok_local" : "opencode_local";
-        const models = [{ id: member.profile.model, label: member.profile.model }, ...await listAdapterModels(memberAdapter)];
+        // An Azure AI Foundry member offers its connection's deployments, not the harness's model list.
+        const offered = routing?.kind === "azure_foundry"
+          ? routing.models.map((deployment) => ({ id: deployment.id, label: deployment.label ?? deployment.id }))
+          : await listAdapterModels(memberAdapter);
+        const models = [{ id: member.profile.model, label: member.profile.model }, ...offered];
         for (const model of models) {
-          try { poolMemberRuntimeConfig({ ...member, profile: { ...member.profile, model: model.id } }, type); catalog.set(model.id, model); } catch { /* Only qualified profiles belong in the pool catalog. */ }
+          try { poolMemberRuntimeConfig({ ...member, profile: { ...member.profile, model: model.id } }, type, { routing }); catalog.set(model.id, model); } catch { /* Only qualified profiles belong in the pool catalog. */ }
         }
       }
       res.json([...catalog.values()]);
@@ -3321,9 +3327,10 @@ export function agentRoutes(
       const userId = responsibleUserForAiRequest(req);
       const memberConnectionIds = new Set<string>();
       let compatible = false;
+      const routings = await aiConnectionRouterService(db).memberRoutings(companyId, pool.members);
       for (const member of pool.members) {
         let runtime: ReturnType<typeof poolMemberRuntimeConfig>;
-        try { runtime = poolMemberRuntimeConfig(member, adapterType); } catch { continue; }
+        try { runtime = poolMemberRuntimeConfig(member, adapterType, { routing: routings.get(member.binding.connectionId) }); } catch { continue; }
         compatible = true;
         const allowUninstalledShared = newAgent && await canInstallSharedAiConnectionForNewAgent(db, req, companyId, member.binding);
         try {

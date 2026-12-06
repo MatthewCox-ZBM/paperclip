@@ -110,6 +110,23 @@ async function poolFixture(f: Awaited<ReturnType<typeof fixture>>, extraMembers:
 }
 
 describe("agent-created hires use managed AI connections", () => {
+  it("offers a Foundry pool member's deployments, not Claude Code's models, in the pool's model list", async () => {
+    const f = await fixture("openai");
+    const foundry = await aiConnectionService(db).save(f.companyId, f.userId, {
+      provider: "anthropic", method: "api_key", name: "Foundry", ownership: "shared", allAgents: true, agentIds: [],
+      routing: { kind: "azure_foundry", protocol: "messages", auth: "azure_cli", baseUrl: "https://my-res.services.ai.azure.com",
+        models: [{ id: "claude-sonnet-5-5" }, { id: "team-haiku", label: "Haiku on Foundry" }] },
+    }, "");
+    const p = await poolFixture(f, [{ id: randomUUID(), binding: { mode: "shared", provider: "anthropic", method: "api_key", ...foundry },
+      profile: { provider: "acpx", acpxAgent: "claude", model: "claude-sonnet-5-5" } }]);
+    const response = await request(f.app).get(`/api/companies/${f.companyId}/adapters/paperclip_runner/models?poolId=${p.pool.id}`);
+    expect(response.status).toBe(200);
+    const ids = (response.body as Array<{ id: string }>).map(model => model.id);
+    expect(ids).toEqual(expect.arrayContaining(["gpt-5.6-sol", "claude-sonnet-5-5", "team-haiku"]));
+    expect(response.body).toContainEqual({ id: "team-haiku", label: "Haiku on Foundry" });
+    expect(ids).not.toContain("claude-opus-5-5");
+  });
+
   it.each(["agent-hires", "agents"])("%s inherits a manager's pool without copying legacy credentials", async (endpoint) => {
     const f = await fixture("openai");
     const p = await poolFixture(f);

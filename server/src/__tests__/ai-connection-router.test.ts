@@ -207,9 +207,9 @@ describe("durable, authorized connection routing", () => {
     const first = await resolve(pool.id, "composer");
     const changed = await resolve(pool.id, "composer", { overrides: { model: "claude-sonnet-5", modelReasoningEffort: "high" } });
     expect(changed.binding).toEqual(first.binding); expect(changed.runtimeConfig).toMatchObject({ provider: "codex", model: "gpt-5.6-sol", modelReasoningEffort: "high" }); expect(changed.notes).toHaveLength(1);
-    const claude = poolMemberRuntimeConfig(members[1]!, "paperclip_runner", { model: "gpt-5.6-sol", modelReasoningEffort: "ultra" });
+    const claude = poolMemberRuntimeConfig(members[1]!, "paperclip_runner", { overrides: { model: "gpt-5.6-sol", modelReasoningEffort: "ultra" }, routing: undefined });
     expect(claude.config).toMatchObject({ provider: "acpx", acpxAgent: "claude", model: "claude-sonnet-5" }); expect(claude.notes).toHaveLength(2);
-    const claudeEffort = poolMemberRuntimeConfig(members[1]!, "paperclip_runner", { modelReasoningEffort: "xhigh" });
+    const claudeEffort = poolMemberRuntimeConfig(members[1]!, "paperclip_runner", { overrides: { modelReasoningEffort: "xhigh" }, routing: undefined });
     expect(claudeEffort.config).toMatchObject({ provider: "acpx", acpxAgent: "claude", modelReasoningEffort: "xhigh" });
     expect(claudeEffort.notes).toEqual([]);
     const overrides = applyAiConnectionRouterTaskSettings({ model: "claude-sonnet-5", effort: "invalid", cwd: "/fixture" }, changed);
@@ -559,3 +559,54 @@ describe("durable, authorized connection routing", () => {
 
 
 enableRunFailureReporting();
+
+describe("Azure AI Foundry pool members", () => {
+  const routing = {
+    kind: "azure_foundry", protocol: "messages", auth: "azure_cli", baseUrl: "https://my-res.services.ai.azure.com",
+    models: [{ id: "claude-sonnet-5-5" }, { id: "team-haiku", label: "Haiku on Foundry" }],
+  } as const;
+  let foundry: AiConnectionPoolMember;
+  beforeAll(async () => {
+    await instanceSettingsService(db).updateExperimental({ enableAiConnectionRouters: true });
+    const saved = await aiConnectionService(db).save(companyId, "alice", {
+      provider: "anthropic", method: "api_key", ownership: "shared", name: "Foundry", agentIds: [], allAgents: true, routing,
+    }, "");
+    foundry = { id: randomUUID(), binding: { mode: "shared", provider: "anthropic", method: "api_key", ...saved },
+      profile: { provider: "acpx", acpxAgent: "claude", model: "claude-sonnet-5-5" } };
+  });
+
+  it("reads each member connection's routing, none for a direct account", async () => {
+    const routings = await service().memberRoutings(companyId, [foundry, members[0]!]);
+    expect(routings.get(foundry.binding.connectionId)).toMatchObject({ kind: "azure_foundry", models: routing.models });
+    expect(routings.get(members[0]!.binding.connectionId)).toBeUndefined();
+  });
+
+  it("requires a deployment as the member's model and takes only deployments as overrides", () => {
+    const withModel = (model: string) => ({ ...foundry, profile: { ...foundry.profile, model } });
+    expect(() => poolMemberRuntimeConfig(withModel("claude-sonnet-5"), "paperclip_runner", { routing })).toThrow(/deployments/);
+    expect(poolMemberRuntimeConfig(foundry, "paperclip_runner", { overrides: { model: "team-haiku" }, routing }))
+      .toEqual({ config: { provider: "acpx", acpxAgent: "claude", model: "team-haiku" }, notes: [] });
+    // A Claude Code model ID the connection did not deploy falls back to the member's deployment.
+    expect(poolMemberRuntimeConfig(foundry, "paperclip_runner", { overrides: { model: "claude-opus-5-5" }, routing }))
+      .toMatchObject({ config: { model: "claude-sonnet-5-5" }, notes: ["Model override is unavailable for this member; using its default."] });
+    // A direct Claude account keeps Claude Code's model list.
+    expect(poolMemberRuntimeConfig(members[1]!, "paperclip_runner", { overrides: { model: "team-haiku" }, routing: undefined }).config.model).toBe("claude-sonnet-5");
+  });
+
+  it("gives a deployment named outside Claude's model IDs the low, medium, and high efforts", () => {
+    const custom = { ...foundry, profile: { ...foundry.profile, model: "team-haiku" } };
+    expect(poolMemberRuntimeConfig(custom, "paperclip_runner", { overrides: { modelReasoningEffort: "high" }, routing }).config)
+      .toMatchObject({ model: "team-haiku", modelReasoningEffort: "high" });
+    expect(poolMemberRuntimeConfig(custom, "paperclip_runner", { overrides: { modelReasoningEffort: "max" }, routing }))
+      .toMatchObject({ notes: ["Effort override is unavailable for this member; using its default."] });
+  });
+
+  it("saves only deployments as Foundry member models and routes a task's deployment override", async () => {
+    await expect(makePool({ members: [{ ...foundry, profile: { ...foundry.profile, model: "claude-sonnet-5" } }] })).rejects.toThrow(/deployments/);
+    const pool = await makePool({ members: [foundry] });
+    expect((await resolve(pool.id, "foundry-override", { overrides: { model: "team-haiku" } })).runtimeConfig).toMatchObject({ model: "team-haiku" });
+    const fallback = await resolve(pool.id, "foundry-undeployed", { overrides: { model: "claude-opus-5-5" } });
+    expect(fallback.runtimeConfig).toMatchObject({ model: "claude-sonnet-5-5" });
+    expect(fallback.notes).toContain("Model override is unavailable for this member; using its default.");
+  });
+});

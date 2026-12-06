@@ -1,8 +1,8 @@
 import type { ConnectionManagementContext } from "./connection-management.js";
 import { randomUUID } from "node:crypto";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { aiConnectionPools, aiConnectionRouterCursors, aiConnectionTaskPins, companySecrets, connectionGrants, instanceSettings, plugins, toolApplications, toolConnections, toolConnectionInstalls, type Db } from "@paperclipai/db";
-import { aiConnectionRouterAppDefinition, aiConnectionRouterSlug, aiConnectionPoolConfigSchema, isAiConnectionCompatible, type AiConnectionPool, type AiConnectionPoolMember, type AiConnectionRouterRequest, type AiConnectionRouterSelection, type AiConnectionPoolSaveInput, type AiConnectionUsage } from "@paperclipai/shared";
+import { aiConnectionMetadataSchema, aiConnectionRouterAppDefinition, aiConnectionRouterSlug, aiConnectionPoolConfigSchema, isAiConnectionCompatible, type AiProviderRouting, type AiConnectionPool, type AiConnectionPoolMember, type AiConnectionRouterRequest, type AiConnectionRouterSelection, type AiConnectionPoolSaveInput, type AiConnectionUsage } from "@paperclipai/shared";
 import { isCodexLocalKnownModel, codexLocalReasoningEffortsForModel } from "@paperclipai/adapter-codex-local";
 import { models as claudeModels, claudeLocalReasoningEffortsForModel } from "@paperclipai/adapter-claude-local";
 import { models as grokModels, grokLocalReasoningEffortsForModel } from "@paperclipai/adapter-grok-local";
@@ -24,19 +24,28 @@ export class AiConnectionPoolExhausted extends Error {
   constructor(readonly retryAt: string, readonly poolId: string) { super("All eligible pool accounts are over their usage limit. Waiting for usage to reset."); }
 }
 
-/** Routing can override provider/model only, never environment, permissions, or instructions. */
-export function poolMemberRuntimeConfig(member: AiConnectionPoolMember, adapterType: string, overrides: Record<string, unknown> = {}) {
+/**
+ * Routing can override provider/model only, never environment, permissions, or instructions. `routing` is the member
+ * connection's (undefined for a direct account): an Azure AI Foundry connection serves only the deployments its
+ * operator named, so its member's model and any override must be one of them, not a Claude Code model ID.
+ */
+export function poolMemberRuntimeConfig(member: AiConnectionPoolMember, adapterType: string,
+  options: { overrides?: Record<string, unknown>; routing: AiProviderRouting | undefined }) {
   const notes: string[] = [];
+  const overrides = options.overrides ?? {};
   const provider = member.binding.provider;
   const profile = member.profile;
+  const foundry = options.routing?.kind === "azure_foundry" ? options.routing : undefined;
   const expected = provider === "openai" ? profile.provider === "codex"
     : provider === "anthropic" ? profile.provider === "acpx" && profile.acpxAgent === "claude"
     : provider === "xai" ? profile.provider === "acpx" && profile.acpxAgent === "grok"
     : profile.provider === "opencode";
   if (!expected) throw unprocessable("Pool member harness does not match its account");
-  const supportsModel = (value: string) => provider === "openai" ? isCodexLocalKnownModel(value)
+  const supportsModel = (value: string) => foundry ? foundry.models.some((deployment) => deployment.id === value)
+    : provider === "openai" ? isCodexLocalKnownModel(value)
     : provider === "anthropic" ? claudeModels.some((m) => m.id === value)
     : provider === "xai" ? grokModels.some((m) => m.id === value) : value.startsWith("openrouter/");
+  if (foundry && !supportsModel(profile.model)) throw unprocessable("Choose one of this Azure AI Foundry connection's deployments as the member's model");
   const config: Record<string, unknown> = { provider: profile.provider, ...(profile.acpxAgent ? { acpxAgent: profile.acpxAgent } : {}), model: profile.model };
   const validate = () => {
     if (!isAiConnectionCompatible(member.binding, adapterType, config.model, config.provider, config.acpxAgent)) throw unprocessable("Pool member is incompatible with this harness");
@@ -68,6 +77,16 @@ export function poolMemberRuntimeConfig(member: AiConnectionPoolMember, adapterT
 }
 
 export function aiConnectionRouterService(db: Db, workerManager?: PluginWorkerManager) {
+  /** Each member connection's routing, by connection ID; a direct account, or a missing connection, has none. */
+  async function memberRoutings(companyId: string, members: readonly AiConnectionPoolMember[]): Promise<Map<string, AiProviderRouting | undefined>> {
+    const ids = [...new Set(members.map((member) => member.binding.connectionId))];
+    const rows = ids.length ? await db.select({ id: toolConnections.id, config: toolConnections.config }).from(toolConnections)
+      .where(and(eq(toolConnections.companyId, companyId), inArray(toolConnections.id, ids))) : [];
+    return new Map(rows.map((row) => {
+      const metadata = aiConnectionMetadataSchema.safeParse(row.config?.ai);
+      return [row.id, metadata.success ? metadata.data.routing : undefined] as const;
+    }));
+  }
   async function owner(pluginKey: string) {
     const [plugin] = await db.select().from(plugins).where(eq(plugins.pluginKey, pluginKey));
     if (!plugin || plugin.status !== "ready" || !plugin.manifestJson.capabilities.includes("ai.connections.route")) throw unprocessable("Enable a compatible AI connection router plugin");
@@ -124,8 +143,9 @@ export function aiConnectionRouterService(db: Db, workerManager?: PluginWorkerMa
     const config = aiConnectionPoolConfigSchema.parse(input.config);
     const visible = await aiConnectionService(db).list(input.companyId, userId);
     for (const member of config.members) {
-      if (!visible.some((v) => v.id === member.binding.connectionId && v.grantId === member.binding.grantId)) throw forbidden("Choose an account you may use in this company");
-      poolMemberRuntimeConfig(member, "paperclip_runner");
+      const account = visible.find((v) => v.id === member.binding.connectionId && v.grantId === member.binding.grantId);
+      if (!account) throw forbidden("Choose an account you may use in this company");
+      poolMemberRuntimeConfig(member, "paperclip_runner", { routing: account.routing });
     }
     const id = input.id ?? randomUUID();
     await managementContext?.reauthorize();
@@ -233,9 +253,10 @@ export function aiConnectionRouterService(db: Db, workerManager?: PluginWorkerMa
       const pool: AiConnectionPool = { ...row.config, id: row.id, companyId: row.companyId, pluginKey: row.pluginKey, revision: row.revision };
       const deadline = Date.now() + 15_000;
       const candidates: AiConnectionRouterRequest["candidates"] = [];
+      const routings = await memberRoutings(input.companyId, pin ? [pin.member] : pool.members);
       for (const member of pin ? [pin.member] : pool.members) {
         try {
-          const effective = poolMemberRuntimeConfig(member, input.adapterType, input.overrides);
+          const effective = poolMemberRuntimeConfig(member, input.adapterType, { overrides: input.overrides, routing: routings.get(member.binding.connectionId) });
           const selection: AiConnectionRouterSelection = { poolId: row.id, memberId: member.id, binding: member.binding, runtimeConfig: effective.config, notes: effective.notes };
           await validateSelection(selection);
           candidates.push({ member, runtimeConfig: effective.config, notes: effective.notes });
@@ -281,5 +302,5 @@ export function aiConnectionRouterService(db: Db, workerManager?: PluginWorkerMa
     }
     throw conflict("Concurrent pool selections changed the cursor; retry this task");
   }
-  return { catalog, list, selectable, inspect, save, remove, resolve };
+  return { catalog, list, selectable, inspect, save, remove, resolve, memberRoutings };
 }
