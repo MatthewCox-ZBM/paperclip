@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import express from "express";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { agents, companies, companyMemberships, costEvents, createDb, environments, toolConnections } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "@paperclipai/db/test-embedded-postgres";
 import { DECISION_TEST_REQUEST } from "@paperclipai/shared";
@@ -151,6 +151,9 @@ it("shows each Foundry deployment's observed rate limits as an Anthropic quota a
   const saved = await aiConnectionService(db).save(quotaCompanyId, owner, {
     provider: "anthropic", method: "api_key", name: "Quota Foundry", ownership: "shared", allAgents: true, agentIds: [], routing,
   }, "");
+  // Readings refill from the moment they are recorded; a still clock reads them as observed.
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+  onTestFinished(() => { vi.useRealTimers(); });
   recordFoundryRateLimits(saved.connectionId, "claude-haiku-5-5", new Headers({
     "x-ratelimit-key": "claude-haiku-5-5",
     "x-ratelimit-limit-tokens": "573000", "x-ratelimit-remaining-tokens": "429750", "x-ratelimit-renewalperiod-tokens": "60",
@@ -165,8 +168,8 @@ it("shows each Foundry deployment's observed rate limits as an Anthropic quota a
   expect(foundry.accountKey).toMatch(/^[0-9a-f]{64}$/);
   expect(foundry.capturedAt).toEqual(expect.any(String));
   expect(foundry.windows.map(window => [window.label, window.usedPercent, window.valueLabel])).toEqual([
-    ["claude-haiku-5-5 · tokens/min", 25, "429,750 of 573,000 tokens left"],
-    ["claude-haiku-5-5 · requests/min", 0.2, "572 of 573 requests left"],
+    ["claude-haiku-5-5 · tokens/min", 25, "About 429,750 of 573,000 tokens left"],
+    ["claude-haiku-5-5 · requests/min", 0.2, "About 572 of 573 requests left"],
     ["claude-sonnet-5-5", null, "Not observed yet"],
   ]);
   expect(JSON.stringify(results)).not.toContain("services.ai.azure.com");

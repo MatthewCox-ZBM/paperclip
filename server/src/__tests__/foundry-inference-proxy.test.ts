@@ -1,7 +1,7 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Db } from "@paperclipai/db";
 import { foundryInferenceProxyRoutes } from "../routes/foundry-inference.js";
 import { AzureCliTokenError, type AzureCliTokenSource } from "../services/azure-cli-token.js";
@@ -210,6 +210,9 @@ describe("Azure AI Foundry inference proxy", () => {
   });
 
   it("records the rate limits Foundry reports, a 429 included, for the run's connection only", async () => {
+    // Readings refill from the moment they are recorded; a still clock reads them as observed.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    onTestFinished(() => { vi.useRealTimers(); });
     const { token } = issueFoundryProxyAccess(grant, env);
     const limited = await startProxy({
       fetchImpl: (async () => new Response('{"type":"error"}', { status: 429, headers: {

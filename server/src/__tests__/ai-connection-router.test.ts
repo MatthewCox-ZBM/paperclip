@@ -633,8 +633,10 @@ describe("Azure AI Foundry pool members", () => {
     // The host's router service with the plugin's own routing as its worker.
     const routed = aiConnectionRouterService(db, { isRunning: () => true,
       call: async (_id: string, _method: string, routeRequest: AiConnectionRouterRequest) => routeAiConnection(routeRequest) } as unknown as PluginWorkerManager);
-    // Foundry reported the member's deployment out of tokens for this minute.
+    // Foundry reported the member's deployment out of tokens. Readings refill from the moment they are recorded, so
+    // the clock stands still until the test moves it.
     const observedAt = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now: observedAt });
     recordFoundryRateLimits(foundry.binding.connectionId, "claude-sonnet-5-5", new Headers({
       "x-ratelimit-key": "claude-sonnet-5-5", "x-ratelimit-renewalperiod-tokens": "60",
       "x-ratelimit-limit-tokens": "1000", "x-ratelimit-remaining-tokens": "0",
@@ -650,7 +652,7 @@ describe("Azure AI Foundry pool members", () => {
       const [record] = await db.select().from(activityLog).where(and(eq(activityLog.action, "ai_connection.pool_selected"), eq(activityLog.entityId, mixed.id)));
       expect(record?.details).toMatchObject({ skipped: { [foundry.id]: "claude-sonnet-5-5 · tokens: limit reached" }, advancesRotation: true });
 
-      // With only the Foundry member, the pool waits for its per-minute window to reset.
+      // With only the Foundry member, the pool waits until the deployment's tokens have refilled: a minute from empty.
       const only = await save("Foundry only", [foundry]);
       const waiting = await routed.resolve({ companyId, poolId: only.id, agentId, userId: "alice", adapterType: "paperclip_runner", taskKey: "plugin-wait" })
         .then(() => null, (error: unknown) => error);
@@ -660,6 +662,7 @@ describe("Azure AI Foundry pool members", () => {
       expect((waiting as AiConnectionPoolExhausted).skippedNotes).toEqual(["Skipped Foundry: claude-sonnet-5-5 · tokens: limit reached."]);
       expect((waiting as Error).message).toContain("Skipped Foundry: claude-sonnet-5-5 · tokens: limit reached.");
     } finally {
+      vi.useRealTimers();
       resetFoundryRateLimits();
     }
   });

@@ -1052,11 +1052,19 @@ needs no Azure management access. The company quota endpoint returns each
 Foundry connection the viewer can see as an Anthropic quota account with source
 `azure-foundry-rate-limits` (`AZURE_FOUNDRY_QUOTA_SOURCE`), so the Anthropic card
 on **Costs → Providers** shows a tokens-per-minute and a requests-per-minute bar
-for each deployment, under the heading **Quota** and the time last observed. The
-reset time shown is the observation time plus the renewal period, because
-Foundry reported `x-ratelimit-reset-*` as `0`. A reading older than its renewal
-period shows only the limit; a deployment no agent has used yet shows **Not
-observed yet**; a disabled or unhealthy connection asks to reconnect or enable it.
+for each deployment, under the heading **Quota** and the time last observed.
+Foundry reported `x-ratelimit-reset-*` as `0`, and refills an allowance
+continuously at its limit per renewal period rather than all at once: measured on
+2026-12-06, a 573-requests-per-minute deployment regained about 9.4 requests a
+second after a 40-request burst and was full again about 4 seconds later. Each
+reading is therefore projected forward at that rate, assuming nothing was admitted
+since: the bar and **About N of M left** show what is left now, and the reset time
+is when the allowance is full again (one request in use refills in about a tenth
+of a second; a quarter of the tokens, in 15 seconds). Once the observed use has
+refilled, the window shows only the limit. Requests from outside Paperclip are not
+seen, so the projection can understate a deployment's use. A deployment no agent
+has used yet shows **Not observed yet**; a disabled or unhealthy connection asks to
+reconnect or enable it.
 With a Foundry connection present, the Anthropic card no longer prompts for a
 subscription. Observations live in the server process only and are lost on
 restart until the next request. Regional subscription quota (Azure Resource
@@ -1079,9 +1087,10 @@ Check usage (2026-12-05): `supportsAiConnectionUsage` takes the connection's
 routing and is true for Foundry. `probeUsage` answers from the same proxy
 observations as the Costs page, without a credential or a provider request: one
 limit per observed deployment and unit, scoped to the deployment, with a
-60-second window, used and remaining counts, and `limitReached` when nothing is
-left. A reading older than its window reports only the limit; deployments not
-used since the server started are left out. Connection pools in usage-aware mode
+60-second window and the same projection: used and remaining counts now, the
+reset time when the allowance is full again, and `limitReached` while nothing is
+left. Once the observed use has refilled, a limit reports only its size;
+deployments not used since the server started are left out. Connection pools in usage-aware mode
 read this result, but the router plugin that applies the threshold is not in
 this repository, so how a pool treats Foundry limits is not verified here.
 
