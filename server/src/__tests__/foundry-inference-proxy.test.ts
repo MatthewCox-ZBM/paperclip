@@ -12,6 +12,7 @@ import {
   type FoundryProxyGrant,
   type FoundryProxySelection,
 } from "../services/foundry-inference-proxy.js";
+import { foundryQuotaWindows, resetFoundryRateLimits } from "../services/foundry-rate-limits.js";
 
 const CONNECTION_ID = "11111111-1111-4111-8111-111111111111";
 const GRANT_ID = "22222222-2222-4222-8222-222222222222";
@@ -39,6 +40,7 @@ const messages = (model = "claude-haiku-5-5") => JSON.stringify({ model, max_tok
 const servers: Server[] = [];
 afterEach(async () => {
   for (const server of servers.splice(0)) await new Promise((resolve) => server.close(resolve));
+  resetFoundryRateLimits();
 });
 
 function fakeTokens(...issued: string[]) {
@@ -205,5 +207,27 @@ describe("Azure AI Foundry inference proxy", () => {
 
     const redirecting = await startProxy({ fetchImpl: (async () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example" } })) as typeof fetch });
     expect((await redirecting.call(token)).status).toBe(502);
+  });
+
+  it("records the rate limits Foundry reports, a 429 included, for the run's connection only", async () => {
+    const { token } = issueFoundryProxyAccess(grant, env);
+    const limited = await startProxy({
+      fetchImpl: (async () => new Response('{"type":"error"}', { status: 429, headers: {
+        "content-type": "application/json",
+        "x-ratelimit-key": "claude-haiku-5-5",
+        "x-ratelimit-limit-tokens": "1000", "x-ratelimit-remaining-tokens": "0", "x-ratelimit-renewalperiod-tokens": "60",
+        "x-ratelimit-limit-requests": "10", "x-ratelimit-remaining-requests": "4", "x-ratelimit-renewalperiod-requests": "60",
+      } })) as typeof fetch,
+    });
+    // A refused proxy token never reaches Foundry, so it records nothing.
+    expect((await limited.call(token.replace(/.$/, (c) => (c === "A" ? "B" : "A")))).status).toBe(401);
+    expect(foundryQuotaWindows(CONNECTION_ID, ["claude-haiku-5-5"]).windows[0]!.valueLabel).toBe("Not observed yet");
+
+    expect((await limited.call(token)).status).toBe(429);
+    expect(foundryQuotaWindows(CONNECTION_ID, ["claude-haiku-5-5"]).windows.map(window => [window.label, window.usedPercent])).toEqual([
+      ["claude-haiku-5-5 · tokens/min", 100],
+      ["claude-haiku-5-5 · requests/min", 60],
+    ]);
+    expect(foundryQuotaWindows("other-connection", ["claude-haiku-5-5"]).windows[0]!.valueLabel).toBe("Not observed yet");
   });
 });

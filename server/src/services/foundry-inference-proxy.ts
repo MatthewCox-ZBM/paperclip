@@ -20,6 +20,7 @@ import { pipelineToResponse } from "../http/response-pipeline.js";
 import { logger } from "../middleware/logger.js";
 import { aiConnectionService } from "./ai-connections.js";
 import { AzureCliTokenError, getDefaultAzureCliTokenSource, type AzureCliTokenSource } from "./azure-cli-token.js";
+import { recordFoundryRateLimits } from "./foundry-rate-limits.js";
 
 /** Mounted before actor authentication: its bearer is a proxy token, not an agent API key. */
 export const FOUNDRY_INFERENCE_PROXY_PATH = "/api/internal/foundry-inference";
@@ -320,6 +321,8 @@ export function createFoundryInferenceProxy(options: FoundryInferenceProxyOption
         return sendError(res, 502, "api_error", "The Azure AI Foundry resource answered with a redirect, which this proxy does not follow.");
       }
 
+      // Every Foundry answer, a 429 included, reports the deployment's per-minute limits; the Costs page shows them.
+      recordFoundryRateLimits(grant.connectionId, model, upstream.headers);
       res.status(upstream.status);
       for (const name of FORWARDED_RESPONSE_HEADERS) {
         const value = upstream.headers.get(name);
