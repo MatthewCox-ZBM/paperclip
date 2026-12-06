@@ -1143,8 +1143,8 @@ Amazon Bedrock's prices are not verified, so its usage stays unpriced.
 Azure cost import (2026-12-06): the provider cost import
 (`POST /api/companies/:companyId/accounting/provider-costs/import`, company
 owners and admins) also takes `{ provider: "azure_foundry", connectionId, from,
-to }` for up to 31
-completed UTC days. `azure-foundry-costs.ts` reads the
+to }`, and **Costs → Finance → Import Azure costs** sends it for a chosen Foundry
+connection and up to 31 completed UTC days. `azure-foundry-costs.ts` reads the
 resource with the host's Azure CLI sign-in through a separate Azure Resource
 Manager token source (`getAzureManagementTokenSource`), so a sign-in without
 billing access never changes a Foundry connection's health. Azure Resource Graph

@@ -39,6 +39,7 @@ import { ProviderQuotaCard } from "../components/ProviderQuotaCard";
 import { StatusBadge } from "../components/StatusBadge";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useCompany } from "../context/CompanyContext";
+import { AzureFoundryCostImport } from "../components/AzureFoundryCostImport";
 import { useCloudInstance } from "../hooks/useCloudInstance";
 import { useDateRange, PRESET_KEYS, PRESET_LABELS } from "../hooks/useDateRange";
 import { useHiddenSettings } from "../hooks/useHiddenSettings";
@@ -1220,7 +1221,10 @@ export function Costs({
         </TabsContent>
 
         <TabsContent value="finance" className="mt-4 min-w-0 max-w-full space-y-4">
-          {financeData?.summary.providerReportedCentsExact !== undefined && <p className="text-sm text-muted-foreground">Provider API cost reports: {formatCents(financeData.summary.providerReportedCents ?? 0)}. Report totals overlap invoices and run estimates and are shown separately from recorded charges.</p>}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            {financeData?.summary.providerReportedCentsExact !== undefined && <p className="min-w-0 flex-1 text-sm text-muted-foreground">Provider API cost reports: {formatCents(financeData.summary.providerReportedCents ?? 0)}. Report totals overlap invoices and run estimates and are shown separately from recorded charges.</p>}
+            {selectedCompanyId && <AzureFoundryCostImport companyId={selectedCompanyId} />}
+          </div>
 
           {showCustomPrompt ? (
             <p className="text-sm text-muted-foreground">Select a start and end date to load data.</p>

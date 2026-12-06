@@ -12,6 +12,8 @@ import type {
   FinanceByBiller,
   FinanceByKind,
   FinanceEvent,
+  ImportProviderCosts,
+  ProviderCostImportResult,
   ProviderQuotaResult,
 } from "@paperclipai/shared";
 import { api } from "./client";
@@ -26,6 +28,9 @@ function dateParams(from?: string, to?: string): string {
 }
 
 export const costsApi = {
+  /** Company admins only: reads a provider's daily cost report into the finance timeline as provider-reported totals. */
+  importProviderCosts: (companyId: string, input: ImportProviderCosts) =>
+    api.post<ProviderCostImportResult>(`/companies/${companyId}/accounting/provider-costs/import`, input),
   dataQuality: (companyId: string, from?: string, to?: string) =>
     api.get<CostDataQualityReport>(`/companies/${companyId}/costs/data-quality${dateParams(from, to)}`),
   retryAccounting: (companyId: string, runId: string) =>

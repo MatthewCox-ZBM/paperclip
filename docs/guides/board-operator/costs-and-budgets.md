@@ -231,6 +231,8 @@ Connect a subscription account under AI connections to see its quota. Quota wind
 
 Azure AI Foundry usage is priced as an estimate: Claude at Anthropic's list prices, which Azure charges for Claude on Foundry, and decision models at Azure's published price. Negotiated Azure discounts are not included, so compare the estimate with your Azure invoice.
 
+To see what Azure actually charged, open **Costs → Finance** and choose **Import Azure costs** (company owners and admins). Choose a Foundry connection and up to 31 completed UTC days. Paperclip reads Azure's daily usage charges for the Foundry resource behind that connection, using the Azure CLI sign-in on the Paperclip host, and adds them to **Provider API cost reports**. They never count as spend or against a budget. Azure bills the whole resource, so if other people or applications use the same resource, their charges are included. Azure can take up to three days to settle a day's charges: import the same days again later, and Paperclip records only the changes. The host's sign-in needs the Reader role on the resource and Cost Management Reader (or Reader) on its subscription.
+
 An Azure AI Foundry connection appears on the Anthropic card under **Quota**. Each deployment shows its tokens-per-minute and requests-per-minute limits as Foundry reported them on the latest agent request. A deployment that no agent has used yet shows **Not observed yet**. Paperclip forgets these readings when the server restarts, and shows them again after the next request.
 
 ## Viewing Costs
