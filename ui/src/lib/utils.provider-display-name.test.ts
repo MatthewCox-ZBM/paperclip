@@ -15,6 +15,7 @@ describe("providerDisplayName", () => {
     ["openrouter", "OpenRouter"],
     ["anthropic", "Anthropic"],
     ["azure_foundry", "Azure AI Foundry"],
+    ["azure-foundry", "Azure AI Foundry"],
     ["custom-provider", "custom-provider"],
     ["", ""],
   ])("preserves the display name for %s", (provider, name) => {

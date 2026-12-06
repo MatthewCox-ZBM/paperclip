@@ -481,3 +481,77 @@ function expectAttribution(url: string, init: RequestInit) {
   expect(headers.get("x-openrouter-title")).toBe(expected ? "Paperclip" : null);
   expect(headers.get("x-openrouter-categories")).toBe(expected ? "cloud-agent,programming-app" : null);
 }
+
+describe("fast responses through Azure AI Foundry", () => {
+  const foundry = {
+    provider: "anthropic",
+    method: "api_key",
+    routing: {
+      kind: "azure_foundry",
+      protocol: "messages",
+      auth: "azure_cli",
+      baseUrl: "https://my-res.services.ai.azure.com",
+      tenantId: "contoso.onmicrosoft.com",
+      models: [{ id: "test-model" }],
+    },
+  } as AiConnectionMetadata;
+  const message = () =>
+    response({
+      id: "msg_1",
+      type: "message",
+      role: "assistant",
+      model: "test-model",
+      content: [{ type: "text", text: ack }],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      usage: { input_tokens: 100, output_tokens: 15 },
+    });
+  const tokens = (...issued: string[]) => {
+    let index = 0;
+    return {
+      getToken: vi.fn(async () => issued[Math.min(index++, issued.length - 1)]!),
+      forget: vi.fn(),
+    };
+  };
+
+  it("sends the host's Entra token to the resource's Anthropic endpoint, with no stored credential", async () => {
+    const fetch = vi.fn(async () => message());
+    const azureCliTokens = tokens("entra-1");
+    const result = await runFastResponseProvider({ ...input(foundry), credential: "" }, { fetch, azureCliTokens });
+    expect(result.text).toBe(ack);
+    expect(azureCliTokens.getToken).toHaveBeenCalledWith("contoso.onmicrosoft.com");
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://my-res.services.ai.azure.com/anthropic/v1/messages");
+    const headers = new Headers(init.headers);
+    expect(headers.get("authorization")).toBe("Bearer entra-1");
+    expect(headers.get("x-api-key")).toBeNull();
+    expect(JSON.parse(String(init.body))).toMatchObject({ model: "test-model", max_tokens: 256 });
+    // Azure bills Foundry usage; no Anthropic list price is applied to it.
+    expect(result.receipt).toMatchObject({ inputTokens: 100, outputTokens: 15, costCents: null, costStatus: "unpriced" });
+  });
+
+  it("renews a token Foundry refuses, once", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":{"code":"401"}}', { status: 401 }))
+      .mockResolvedValueOnce(message());
+    const azureCliTokens = tokens("stale-token", "fresh-token");
+    const result = await runFastResponseProvider(input(foundry), { fetch, azureCliTokens });
+    expect(result.text).toBe(ack);
+    expect(azureCliTokens.forget).toHaveBeenCalledWith("stale-token", "contoso.onmicrosoft.com");
+    expect(fetch.mock.calls.map(([, init]) => new Headers((init as RequestInit).headers).get("authorization")))
+      .toEqual(["Bearer stale-token", "Bearer fresh-token"]);
+  });
+
+  it("reports an Azure CLI that cannot issue a token without calling Foundry or charging", async () => {
+    const fetch = vi.fn();
+    const azureCliTokens = { getToken: vi.fn(async () => { throw new Error("az: secret-detail"); }), forget: vi.fn() };
+    const result = await runFastResponseProvider(input(foundry), { fetch, azureCliTokens });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      errorCode: "provider_auth_failed",
+      noProviderWork: true,
+      receipt: { inputTokens: 0, outputTokens: 0, costCents: "0.0000000" },
+    });
+    expect(JSON.stringify(result)).not.toContain("secret-detail");
+  });
+});

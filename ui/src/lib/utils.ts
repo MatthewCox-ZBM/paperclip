@@ -118,6 +118,8 @@ export function providerDisplayName(provider: string): string {
     anthropic: "Anthropic",
     aws_bedrock: "AWS Bedrock",
     azure_foundry: "Azure AI Foundry",
+    // Fast responses and summaries record a routed connection's catalog slug as provider and biller.
+    "azure-foundry": "Azure AI Foundry",
     openai: "OpenAI",
     openrouter: "OpenRouter",
     ollama: "Ollama",

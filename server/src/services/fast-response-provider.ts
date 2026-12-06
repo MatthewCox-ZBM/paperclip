@@ -9,6 +9,7 @@ import { createXai } from "@ai-sdk/xai";
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import {
+  aiRoutingBaseUrl,
   FAST_RESPONSE_MAX_BYTES,
   FAST_RESPONSE_MAX_CHARACTERS,
   unitsToCents,
@@ -19,6 +20,7 @@ import { priceCodexReceipt } from "./codex-pricing.js";
 import { priceAnthropicReceipt } from "./anthropic-pricing.js";
 import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
 import type { DecisionProviderReceipt } from "./decision-model-provider.js";
+import { getDefaultAzureCliTokenSource, type AzureCliTokenSource } from "./azure-cli-token.js";
 
 const SYSTEM = `Return only a brief, positive acknowledgement as plain text in the assigned assistant's voice and the user's language.
 One sentence, at most two, at most 320 characters.
@@ -86,6 +88,11 @@ export function fastResponsePrompt(input: FastResponsePromptInput) {
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 
+export interface TextGenerationProviderOptions {
+  fetch?: typeof fetch;
+  /** Issues Azure AI Foundry tokens; the host's Azure CLI unless a test substitutes one. */
+  azureCliTokens?: AzureCliTokenSource;
+}
 export interface FastResponseOutcome {
   text?: string;
   errorCode?: string;
@@ -116,7 +123,9 @@ export function fastResponseModel(
   const baseURL =
     route?.kind === "openrouter"
       ? "https://openrouter.ai/api/v1"
-      : route?.baseUrl?.replace(/\/+$/, "");
+      : route?.kind === "azure_foundry"
+        ? `${aiRoutingBaseUrl(route, "claude_local")}/v1`
+        : route?.baseUrl?.replace(/\/+$/, "");
   const common = { fetch: guardedFetch, ...(baseURL ? { baseURL } : {}) };
   if (route?.kind === "bedrock")
     return createAmazonBedrock({
@@ -139,7 +148,8 @@ export function fastResponseModel(
   ) {
     return createAnthropic({
       ...common,
-      ...(route?.auth === "bearer"
+      // Azure AI Foundry takes the host's Entra token as a bearer token.
+      ...(route?.auth === "bearer" || route?.auth === "azure_cli"
         ? { authToken: credential }
         : { apiKey: route?.auth === "none" ? "" : credential }),
     })(model);
@@ -165,7 +175,7 @@ export async function runFastResponseProvider(
     prompt: string;
     signal: AbortSignal;
   },
-  options: { fetch?: typeof fetch } = {},
+  options: TextGenerationProviderOptions = {},
 ): Promise<FastResponseOutcome> {
   return runTextGenerationProvider({
     ...input,
@@ -187,11 +197,37 @@ export async function runFastResponseProvider(
 }
 
 /**
+ * Foundry refused the token (401): drop it and send the request once more with
+ * a new one from the host's Azure CLI, as the Foundry inference proxy does.
+ */
+function renewingFoundryFetch(tokens: AzureCliTokenSource, tenantId: string | undefined, inner: typeof fetch): typeof fetch {
+  return async (url, init) => {
+    const response = await inner(url, init);
+    if (response.status !== 401) return response;
+    const headers = new Headers(init?.headers);
+    const refused = headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
+    tokens.forget(refused, tenantId);
+    let fresh: string;
+    try {
+      fresh = await tokens.getToken(tenantId);
+    } catch {
+      return response;
+    }
+    if (fresh === refused) return response;
+    await response.body?.cancel();
+    headers.set("authorization", `Bearer ${fresh}`);
+    return inner(url, { ...init, headers });
+  };
+}
+
+/**
  * One short text generation with a saved API connection: the connection's
  * routing, minimal reasoning, no tools or retries, SDK telemetry off, and a
  * receipt captured before output validation (so discarded output is still
  * billed). Fast responses and responsibility summaries use it with their own
- * system prompt and output check; provider errors become closed codes.
+ * system prompt and output check; provider errors become closed codes. An
+ * Azure AI Foundry connection stores no key: the server's own Azure CLI
+ * sign-in issues its token here, never handed to an agent.
  */
 export async function runTextGenerationProvider(
   input: {
@@ -205,11 +241,34 @@ export async function runTextGenerationProvider(
     /** False discards the text as `invalid_output`; usage is still returned. */
     accept: (text: string, finishReason: string) => boolean;
   },
-  options: { fetch?: typeof fetch } = {},
+  options: TextGenerationProviderOptions = {},
 ): Promise<FastResponseOutcome> {
   let receipt = fastResponseReceipt();
+  const route = input.metadata.routing;
+  let credential = input.credential, fetchImpl = options.fetch;
+  if (route?.kind === "azure_foundry") {
+    const tokens = options.azureCliTokens ?? getDefaultAzureCliTokenSource();
+    try {
+      credential = await tokens.getToken(route.tenantId);
+    } catch {
+      // Nothing reached Foundry, so nothing is charged; the receipt never carries what az printed.
+      return {
+        errorCode: "provider_auth_failed",
+        noProviderWork: true,
+        receipt: {
+          ...receipt,
+          inputTokens: 0,
+          outputTokens: 0,
+          costCents: "0.0000000",
+          costStatus: "estimated",
+          pricingProvenance: { source: "unknown", evidence: "The Paperclip host's Azure CLI could not issue a Foundry token" },
+        },
+      };
+    }
+    fetchImpl = renewingFoundryFetch(tokens, route.tenantId, options.fetch ?? globalThis.fetch);
+  }
   try {
-    const native = fastResponseModel(input, options.fetch);
+    const native = fastResponseModel({ ...input, credential }, fetchImpl);
     // Capture usage before text validation, including output discarded as too long.
     const model = {
       ...native,
@@ -224,7 +283,6 @@ export async function runTextGenerationProvider(
         return response;
       },
     };
-    const route = input.metadata.routing;
     const providerOptions: NonNullable<
       Parameters<typeof generateText>[0]["providerOptions"]
     > =

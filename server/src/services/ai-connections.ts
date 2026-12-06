@@ -510,8 +510,7 @@ export function aiConnectionService(db: Db) {
         eq(connectionGrants.id, input.grantId), eq(toolConnections.connectionPurpose, "ai"))).limit(1);
     if (!row || row.grant.kind !== "organization") throw unprocessable("Shared AI connection unavailable", { code: "connection_unavailable" });
     const metadata = aiConnectionMetadataSchema.safeParse(row.connection.config.ai);
-    // Azure AI Foundry is reachable only through Paperclip's Foundry proxy, which serves agent runs, not fast responses.
-    const provider = metadata.success && metadata.data.method === "api_key" && metadata.data.routing?.kind !== "azure_foundry" ? metadata.data.provider : null;
+    const provider = metadata.success && metadata.data.method === "api_key" ? metadata.data.provider : null;
     if (!provider) throw unprocessable("Connection does not support fast responses", { code: "incompatible_connection" });
     if (row.grant.status !== "active" || !row.connection.enabled || row.connection.status !== "active" || row.connection.healthStatus !== "ok")
       throw unprocessable("Reconnect or enable this connection", { code: "connection_unavailable" });

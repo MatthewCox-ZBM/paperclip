@@ -7,11 +7,14 @@ import path from "node:path";
 import express from "express";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { agents, companies, companyMemberships, createDb, environments, toolConnections } from "@paperclipai/db";
+import { agents, companies, companyMemberships, costEvents, createDb, environments, toolConnections } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "@paperclipai/db/test-embedded-postgres";
 import { foundryInferenceProxyRoutes } from "../routes/foundry-inference.js";
 import { prepareManagedAiRuntime } from "../services/ai-connection-runtime.js";
 import { aiConnectionService } from "../services/ai-connections.js";
+import { runFastResponseProvider } from "../services/fast-response-provider.js";
+import { fastResponseService } from "../services/fast-responses.js";
+import { instanceSettingsService } from "../services/instance-settings.js";
 import { createFoundryInferenceProxy, FOUNDRY_INFERENCE_PROXY_PATH } from "../services/foundry-inference-proxy.js";
 import { recordFoundryRateLimits, resetFoundryRateLimits } from "../services/foundry-rate-limits.js";
 import { fetchCompanyQuotaWindows } from "../services/quota-windows.js";
@@ -159,5 +162,42 @@ it("shows each Foundry deployment's observed rate limits as an Anthropic quota a
   });
   expect(await aiConnectionService(db).probeUsage(quotaCompanyId, owner, saved.connectionId)).toMatchObject({
     status: "unavailable", errorCode: "connection_unavailable", limits: [],
+  });
+}, 60_000);
+
+it("answers fast responses through a Foundry connection with the server's Azure CLI token and records Azure AI Foundry spend", async () => {
+  await instanceSettingsService(db).updateExperimental({ enableFastResponses: true });
+  const fastCompanyId = randomUUID();
+  await db.insert(companies).values({ id: fastCompanyId, name: "Foundry fast", issuePrefix: "FDF" });
+  await db.insert(companyMemberships).values({ companyId: fastCompanyId, principalId: owner, principalType: "user", status: "active", membershipRole: "owner" });
+  const saved = await aiConnectionService(db).save(fastCompanyId, owner, {
+    provider: "anthropic", method: "api_key", name: "Fast Foundry", ownership: "shared", allAgents: true, agentIds: [], routing,
+  }, "");
+
+  const sent: Array<{ url: string; authorization: string | null }> = [];
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    sent.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization") });
+    return new Response(JSON.stringify({
+      id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_reason: "end_turn", stop_sequence: null,
+      content: [{ type: "text", text: "I’ll look into the settings panel border." }], usage: { input_tokens: 120, output_tokens: 12 },
+    }), { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const service = fastResponseService(db, {
+    provider: (input, options) => runFastResponseProvider(input, {
+      ...options, fetch: fetchImpl, azureCliTokens: { getToken: async () => "entra-token", forget: () => undefined },
+    }),
+  });
+  // Choosing the connection uses the same check the fast-response worker repeats.
+  expect((await service.choices(fastCompanyId, owner)).map(choice => choice.id)).toContain(saved.connectionId);
+  await service.configure(fastCompanyId, owner, {
+    connectionId: saved.connectionId, grantId: saved.grantId, enabled: true, model: "claude-haiku-5-5", allowSponsored: true,
+  });
+
+  expect((await service.test(fastCompanyId, owner)).status).toBe("succeeded");
+  expect(sent).toEqual([{ url: "https://my-res.services.ai.azure.com/anthropic/v1/messages", authorization: "Bearer entra-token" }]);
+  const [event] = await db.select().from(costEvents).where(eq(costEvents.companyId, fastCompanyId));
+  expect(event).toMatchObject({
+    usageKind: "fast_response", provider: "azure-foundry", biller: "azure-foundry", model: "claude-haiku-5-5",
+    billingType: "metered_api", inputTokens: 120, outputTokens: 12, costStatus: "unpriced",
   });
 }, 60_000);
