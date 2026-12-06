@@ -27,6 +27,14 @@ describe("complete Anthropic receipt pricing", () => {
     expect(priced.usage).toBe(receipt.usage);
     expect(receipt.costStatus).toBe("unpriced");
   });
+  it("prices Claude billed by Azure AI Foundry at the same list prices, saying so", () => {
+    const direct = priceAnthropicReceipt(receipt);
+    const foundry = priceAnthropicReceipt({ ...receipt, biller: "azure_foundry" });
+    expect(foundry.costUsdExact).toBe(direct.costUsdExact);
+    expect(foundry.costStatus).toBe("estimated");
+    expect(foundry.pricingProvenance).toMatchObject({ source: "rate_card", version: direct.pricingProvenance?.version });
+    expect(foundry.pricingProvenance?.evidence).toMatch(/^Azure AI Foundry bills Claude at Anthropic's list prices .*negotiated Azure discounts are not applied/);
+  });
   it("keeps a producer's lower-bound note in the rate-card provenance", () => {
     const priced = priceAnthropicReceipt({ ...receipt, pricingProvenance: { source: "unknown", evidence: "observed usage is a lower bound" } });
     expect(priced.pricingProvenance).toMatchObject({ source: "rate_card" });

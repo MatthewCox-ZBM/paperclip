@@ -1,4 +1,4 @@
-import { providerUsageReceipt as fastResponseReceipt } from "./provider-usage.js";
+import { providerUsageReceipt as fastResponseReceipt, rateCardReceipt } from "./provider-usage.js";
 export { providerUsageReceipt as fastResponseReceipt } from "./provider-usage.js";
 import { isOpenRouterUrl, OPENROUTER_ATTRIBUTION_HEADERS } from "@paperclipai/shared/openrouter-attribution";
 import { generateText, type LanguageModel } from "ai";
@@ -10,15 +10,11 @@ import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import {
   aiRoutingBaseUrl,
+  aiRoutingBiller,
   FAST_RESPONSE_MAX_BYTES,
   FAST_RESPONSE_MAX_CHARACTERS,
-  unitsToCents,
-  usdToUnits,
   type AiConnectionMetadata,
 } from "@paperclipai/shared";
-import { priceCodexReceipt } from "./codex-pricing.js";
-import { priceAnthropicReceipt } from "./anthropic-pricing.js";
-import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
 import type { DecisionProviderReceipt } from "./decision-model-provider.js";
 import type { AzureCliTokenSource } from "./azure-cli-token.js";
 import { foundryServerAuth, foundryTokenUnavailableReceipt } from "./foundry-server-auth.js";
@@ -294,46 +290,15 @@ export async function runTextGenerationProvider(
       outputTokens: normalized.outputTokens ?? receipt.outputTokens,
       ...(normalized.costStatus === "reported" ? normalized : {}),
     };
-    if (
-      !route &&
-      receipt.costStatus === "unpriced" &&
-      receipt.inputTokens !== null &&
-      receipt.outputTokens !== null
-    ) {
-      const read = result.usage.inputTokenDetails.cacheReadTokens,
-        write = result.usage.inputTokenDetails.cacheWriteTokens;
-      const checkpoint: AdapterUsageCheckpoint = {
-        complete: true,
+    // Direct OpenAI and Anthropic keys, and Claude billed by Azure AI Foundry, have published list prices.
+    if (!route || route.kind === "azure_foundry")
+      receipt = rateCardReceipt(receipt, {
         provider: input.metadata.provider,
-        biller: input.metadata.provider,
+        biller: aiRoutingBiller(route) ?? input.metadata.provider,
         model: input.model,
-        billingType: "metered_api",
-        usageBasis: "per_run",
-        usage: {
-          inputTokens: receipt.inputTokens - (read ?? 0),
-          outputTokens: receipt.outputTokens,
-          cachedInputTokens: read,
-          cacheWriteTokens: write,
-        },
-      };
-      const priced =
-        input.metadata.provider === "openai"
-          ? priceCodexReceipt(checkpoint)
-          : priceAnthropicReceipt(checkpoint);
-      if (
-        priced.costUsdExact != null &&
-        priced.pricingProvenance?.source === "rate_card"
-      )
-        receipt = {
-          ...receipt,
-          costCents: unitsToCents(usdToUnits(priced.costUsdExact)),
-          costStatus: "estimated",
-          pricingProvenance: {
-            ...priced.pricingProvenance,
-            source: "rate_card",
-          },
-        };
-    }
+        cacheReadTokens: result.usage.inputTokenDetails.cacheReadTokens,
+        cacheWriteTokens: result.usage.inputTokenDetails.cacheWriteTokens,
+      });
     const text = result.text.trim();
     if (!text || !input.accept(text, result.finishReason))
       return { errorCode: "invalid_output", receipt };

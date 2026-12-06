@@ -1,4 +1,7 @@
-import { centsToUnits, unitsToCents } from "@paperclipai/shared";
+import { centsToUnits, unitsToCents, usdToUnits } from "@paperclipai/shared";
+import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
+import { priceAnthropicReceipt } from "./anthropic-pricing.js";
+import { priceCodexReceipt } from "./codex-pricing.js";
 import type { DecisionProviderReceipt } from "./decision-model-provider.js";
 
 const object = (v: unknown): Record<string, unknown> =>
@@ -42,5 +45,38 @@ export function providerUsageReceipt(result?: unknown): DecisionProviderReceipt 
           ? "provider_reported"
           : "unknown",
     },
+  };
+}
+
+/**
+ * An unpriced text-generation receipt priced from a published rate card: OpenAI's, or Anthropic's, which also covers
+ * Claude billed by Azure AI Foundry. `inputTokens` counts cache reads and writes, as the AI SDK reports them. The
+ * receipt is unchanged when the provider reported a cost, a count is missing, or no card applies.
+ */
+export function rateCardReceipt(receipt: DecisionProviderReceipt, input: {
+  provider: string; biller: string; model: string; cacheReadTokens?: number; cacheWriteTokens?: number;
+}): DecisionProviderReceipt {
+  if (receipt.costStatus !== "unpriced" || receipt.inputTokens === null || receipt.outputTokens === null) return receipt;
+  const checkpoint: AdapterUsageCheckpoint = {
+    complete: true,
+    provider: input.provider,
+    biller: input.biller,
+    model: input.model,
+    billingType: "metered_api",
+    usageBasis: "per_run",
+    usage: {
+      inputTokens: receipt.inputTokens - (input.cacheReadTokens ?? 0),
+      outputTokens: receipt.outputTokens,
+      cachedInputTokens: input.cacheReadTokens,
+      cacheWriteTokens: input.cacheWriteTokens,
+    },
+  };
+  const priced = input.provider === "openai" ? priceCodexReceipt(checkpoint) : priceAnthropicReceipt(checkpoint);
+  if (priced.costUsdExact == null || priced.pricingProvenance?.source !== "rate_card") return receipt;
+  return {
+    ...receipt,
+    costCents: unitsToCents(usdToUnits(priced.costUsdExact)),
+    costStatus: "estimated",
+    pricingProvenance: { ...priced.pricingProvenance, source: "rate_card" },
   };
 }

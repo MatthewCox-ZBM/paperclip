@@ -8,7 +8,7 @@ import {
   PROMPT_INJECTION_MAX_OUTPUT_TOKENS, PROMPT_INJECTION_POLICY_VERSION, promptInjectionVerdictSchema,
   type PromptInjectionVerdict, type PromptInjectionFallbackReason,
 } from "@paperclipai/shared";
-import { providerUsageReceipt } from "./provider-usage.js";
+import { providerUsageReceipt, rateCardReceipt } from "./provider-usage.js";
 import type { DecisionProviderReceipt } from "./decision-model-provider.js";
 import type { AzureCliTokenSource } from "./azure-cli-token.js";
 import { foundryServerAuth, foundryTokenUnavailableReceipt } from "./foundry-server-auth.js";
@@ -123,6 +123,9 @@ export async function runPromptInjectionProvider(input: {
     const normalized = providerUsageReceipt(result);
     receipt = { ...receipt, inputTokens: normalized.inputTokens ?? receipt.inputTokens,
       outputTokens: normalized.outputTokens ?? receipt.outputTokens, ...(normalized.costStatus === "reported" ? normalized : {}) };
+    // OpenRouter reports its own cost; Claude billed by Azure AI Foundry has Anthropic's list prices.
+    if (foundry) receipt = rateCardReceipt(receipt, { provider: "anthropic", biller: "azure_foundry", model: input.model,
+      cacheReadTokens: result.usage.inputTokenDetails.cacheReadTokens, cacheWriteTokens: result.usage.inputTokenDetails.cacheWriteTokens });
     const verdict = result.finishReason === "stop" ? parsePromptInjectionVerdict(result.text) : null;
     return verdict ? { verdict, receipt } : { errorCode: "invalid_output", receipt };
   } catch (error) {

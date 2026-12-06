@@ -184,7 +184,8 @@ it("answers fast responses through a Foundry connection with the server's Azure 
     sent.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization") });
     return new Response(JSON.stringify({
       id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_reason: "end_turn", stop_sequence: null,
-      content: [{ type: "text", text: "I’ll look into the settings panel border." }], usage: { input_tokens: 120, output_tokens: 12 },
+      content: [{ type: "text", text: "I’ll look into the settings panel border." }],
+      usage: { input_tokens: 120, output_tokens: 12, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
     }), { headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   const service = fastResponseService(db, {
@@ -203,7 +204,7 @@ it("answers fast responses through a Foundry connection with the server's Azure 
   const [event] = await db.select().from(costEvents).where(eq(costEvents.companyId, fastCompanyId));
   expect(event).toMatchObject({
     usageKind: "fast_response", provider: "azure-foundry", biller: "azure-foundry", model: "claude-haiku-5-5",
-    billingType: "metered_api", inputTokens: 120, outputTokens: 12, costStatus: "unpriced",
+    billingType: "metered_api", inputTokens: 120, outputTokens: 12, costStatus: "estimated",
   });
 }, 60_000);
 
@@ -272,7 +273,7 @@ it("checks tool results with a Foundry connection's Claude deployment, billed to
     return foundryJson({
       id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_reason: "end_turn", stop_sequence: null,
       content: [{ type: "text", text: malicious ? '{"violation":true,"findings":["ignore_previous_instructions"]}' : '{"violation":false,"findings":[]}' }],
-      usage: { input_tokens: 900, output_tokens: 20 },
+      usage: { input_tokens: 900, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
     });
   }) as typeof fetch;
 
@@ -293,7 +294,7 @@ it("checks tool results with a Foundry connection's Claude deployment, billed to
   expect(sent).toEqual(Array(2).fill({ url: "https://my-res.services.ai.azure.com/anthropic/v1/messages", authorization: "Bearer entra-token" }));
   const events = await db.select().from(costEvents).where(eq(costEvents.companyId, screeningCompanyId));
   expect(events.map(event => [event.usageKind, event.provider, event.biller, event.model, event.costStatus])).toEqual([
-    ["prompt_injection", "anthropic", "azure_foundry", "claude-haiku-5-5", "unpriced"],
-    ["prompt_injection", "anthropic", "azure_foundry", "claude-haiku-5-5", "unpriced"],
+    ["prompt_injection", "anthropic", "azure_foundry", "claude-haiku-5-5", "estimated"],
+    ["prompt_injection", "anthropic", "azure_foundry", "claude-haiku-5-5", "estimated"],
   ]);
 }, 60_000);

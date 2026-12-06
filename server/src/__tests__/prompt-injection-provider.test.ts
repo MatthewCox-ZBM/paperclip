@@ -95,7 +95,7 @@ describe("prompt injection checks through Azure AI Foundry", () => {
   const foundryInput = { ...input, credential: "", model: "claude-haiku-5-5", routing };
   const message = (text: string) => json({
     id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_reason: "end_turn", stop_sequence: null,
-    content: [{ type: "text", text }], usage: { input_tokens: 900, output_tokens: 20 },
+    content: [{ type: "text", text }], usage: { input_tokens: 900, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
   });
   const tokens = (token: string) => ({ getToken: vi.fn(async () => token), forget: vi.fn() });
 
@@ -105,7 +105,8 @@ describe("prompt injection checks through Azure AI Foundry", () => {
     const result = await runPromptInjectionProvider(foundryInput, { fetch, azureCliTokens });
     expect(result).toMatchObject({
       verdict: { violation: true, findings: ["ignore_previous_instructions"] },
-      receipt: { inputTokens: 900, outputTokens: 20, costCents: null, costStatus: "unpriced" },
+      // Anthropic's list prices, which Azure bills: 900 x $0.50 + 20 x $2.50 per million tokens.
+      receipt: { inputTokens: 900, outputTokens: 20, costCents: "0.0500000", costStatus: "estimated" },
     });
     expect(azureCliTokens.getToken).toHaveBeenCalledWith("contoso.onmicrosoft.com");
     const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];

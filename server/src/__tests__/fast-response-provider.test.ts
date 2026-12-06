@@ -492,19 +492,21 @@ describe("fast responses through Azure AI Foundry", () => {
       auth: "azure_cli",
       baseUrl: "https://my-res.services.ai.azure.com",
       tenantId: "contoso.onmicrosoft.com",
-      models: [{ id: "test-model" }],
+      models: [{ id: "claude-haiku-5-5" }],
     },
   } as AiConnectionMetadata;
+  const foundryInput = (metadata: AiConnectionMetadata) => ({ ...input(metadata), model: "claude-haiku-5-5" });
+  // Real Messages responses always carry both cache counters, zero when unused.
   const message = () =>
     response({
       id: "msg_1",
       type: "message",
       role: "assistant",
-      model: "test-model",
+      model: "claude-haiku-5-5",
       content: [{ type: "text", text: ack }],
       stop_reason: "end_turn",
       stop_sequence: null,
-      usage: { input_tokens: 100, output_tokens: 15 },
+      usage: { input_tokens: 100, output_tokens: 15, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
     });
   const tokens = (...issued: string[]) => {
     let index = 0;
@@ -517,7 +519,7 @@ describe("fast responses through Azure AI Foundry", () => {
   it("sends the host's Entra token to the resource's Anthropic endpoint, with no stored credential", async () => {
     const fetch = vi.fn(async () => message());
     const azureCliTokens = tokens("entra-1");
-    const result = await runFastResponseProvider({ ...input(foundry), credential: "" }, { fetch, azureCliTokens });
+    const result = await runFastResponseProvider({ ...foundryInput(foundry), credential: "" }, { fetch, azureCliTokens });
     expect(result.text).toBe(ack);
     expect(azureCliTokens.getToken).toHaveBeenCalledWith("contoso.onmicrosoft.com");
     const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
@@ -525,9 +527,10 @@ describe("fast responses through Azure AI Foundry", () => {
     const headers = new Headers(init.headers);
     expect(headers.get("authorization")).toBe("Bearer entra-1");
     expect(headers.get("x-api-key")).toBeNull();
-    expect(JSON.parse(String(init.body))).toMatchObject({ model: "test-model", max_tokens: 256 });
-    // Azure bills Foundry usage; no Anthropic list price is applied to it.
-    expect(result.receipt).toMatchObject({ inputTokens: 100, outputTokens: 15, costCents: null, costStatus: "unpriced" });
+    expect(JSON.parse(String(init.body))).toMatchObject({ model: "claude-haiku-5-5", max_tokens: 256 });
+    // Azure bills Claude at Anthropic's list prices: 100 x $0.50 + 15 x $2.50 per million tokens.
+    expect(result.receipt).toMatchObject({ inputTokens: 100, outputTokens: 15, costCents: "0.0087500", costStatus: "estimated" });
+    expect(result.receipt.pricingProvenance.evidence).toContain("Azure AI Foundry bills Claude at Anthropic's list prices");
   });
 
   it("renews a token Foundry refuses, once", async () => {
@@ -535,7 +538,7 @@ describe("fast responses through Azure AI Foundry", () => {
       .mockResolvedValueOnce(new Response('{"error":{"code":"401"}}', { status: 401 }))
       .mockResolvedValueOnce(message());
     const azureCliTokens = tokens("stale-token", "fresh-token");
-    const result = await runFastResponseProvider(input(foundry), { fetch, azureCliTokens });
+    const result = await runFastResponseProvider(foundryInput(foundry), { fetch, azureCliTokens });
     expect(result.text).toBe(ack);
     expect(azureCliTokens.forget).toHaveBeenCalledWith("stale-token", "contoso.onmicrosoft.com");
     expect(fetch.mock.calls.map(([, init]) => new Headers((init as RequestInit).headers).get("authorization")))
@@ -545,7 +548,7 @@ describe("fast responses through Azure AI Foundry", () => {
   it("reports an Azure CLI that cannot issue a token without calling Foundry or charging", async () => {
     const fetch = vi.fn();
     const azureCliTokens = { getToken: vi.fn(async () => { throw new Error("az: secret-detail"); }), forget: vi.fn() };
-    const result = await runFastResponseProvider(input(foundry), { fetch, azureCliTokens });
+    const result = await runFastResponseProvider(foundryInput(foundry), { fetch, azureCliTokens });
     expect(fetch).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       errorCode: "provider_auth_failed",

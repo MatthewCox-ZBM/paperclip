@@ -77,6 +77,18 @@ function resolveAnthropicRateCard(model: string | null | undefined): { card: Rat
   return null;
 }
 
+/**
+ * Billers that charge Anthropic's list prices for Claude. Azure AI Foundry bills Claude through Anthropic's Azure
+ * Marketplace plans in $0.01 units; a pay-as-you-go subscription's charges per plan matched these cards within
+ * 0-1.8% when set against the resource's per-deployment token metrics (2026-11-20 to 2026-12-04). Amazon Bedrock's
+ * prices are not verified, so its usage stays unpriced.
+ */
+const ANTHROPIC_LIST_PRICE_BILLERS: Readonly<Record<string, string>> = Object.freeze({
+  anthropic: "https://platform.claude.com/docs/en/about-claude/pricing; standard global API pricing assumed",
+  azure_foundry: "Azure AI Foundry bills Claude at Anthropic's list prices (https://platform.claude.com/docs/en/about-claude/pricing); "
+    + "negotiated Azure discounts are not applied",
+});
+
 /** A complete token receipt can receive an explicit estimate, never an invoice
  * claim. ACP aggregates cache writes without TTL; conservatively price them at
  * the documented one-hour rate rather than silently assume five-minute writes.
@@ -86,7 +98,7 @@ function resolveAnthropicRateCard(model: string | null | undefined): { card: Rat
 export function priceAnthropicReceipt(receipt: AdapterUsageCheckpoint): AdapterUsageCheckpoint {
   const resolved = resolveAnthropicRateCard(receipt.model);
   if (!receipt.complete || !receipt.usage || receipt.usageBasis !== "per_run"
-    || receipt.provider !== "anthropic" || receipt.biller !== "anthropic"
+    || receipt.provider !== "anthropic" || !receipt.biller || !Object.hasOwn(ANTHROPIC_LIST_PRICE_BILLERS, receipt.biller)
     || !["api", "metered_api"].includes(receipt.billingType ?? "")
     || !resolved || receipt.usageByModel?.length
     || receipt.costUsd != null || receipt.costUsdExact != null || receipt.cacheAdjustedCostUsd != null
@@ -103,7 +115,7 @@ export function priceAnthropicReceipt(receipt: AdapterUsageCheckpoint): AdapterU
   return { ...receipt, costUsdExact: centsToUsd(unitsToCents((numerator + 500_000n) / 1_000_000n)), costStatus: "estimated",
     pricingProvenance: {
       source: "rate_card", version: card.version,
-      evidence: "https://platform.claude.com/docs/en/about-claude/pricing; standard global API pricing assumed; cache-write TTL unavailable, one-hour upper rate used"
+      evidence: ANTHROPIC_LIST_PRICE_BILLERS[receipt.biller] + "; cache-write TTL unavailable, one-hour upper rate used"
         + fallbackNote
         + "; not an invoice"
         + (receipt.pricingProvenance?.evidence ? `; ${receipt.pricingProvenance.evidence}` : ""),
