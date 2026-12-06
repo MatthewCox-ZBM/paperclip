@@ -260,7 +260,7 @@ it("answers decisions with a Foundry connection's decision deployment, billed to
   expect(sent).toEqual([{ url: "https://my-res.services.ai.azure.com/providers/microsoft/v1/systemone", authorization: "Bearer entra-token" }]);
   const events = await db.select().from(costEvents).where(eq(costEvents.companyId, decisionsCompanyId));
   expect(events.map(event => [event.usageKind, event.provider, event.biller, event.model, event.costStatus]))
-    .toEqual([["decision", "microsoft", "azure_foundry", "decision-model-1", "unpriced"]]);
+    .toEqual([["decision", "microsoft", "azure_foundry", "decision-model-1", "estimated"]]);
 }, 60_000);
 
 it("checks tool results with a Foundry connection's Claude deployment, billed to Azure", async () => {

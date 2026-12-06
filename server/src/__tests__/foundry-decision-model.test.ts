@@ -57,8 +57,16 @@ describe("Azure AI Foundry decisions", () => {
       team: { type: "choice", choice: "billing", probabilities: observed.answers.team.probabilities, confidence: 0.9996831276792439 },
       severity: { type: "score", score: 0.00531517056857937, probabilities: observed.answers.severity.probabilities, confidence: 0.9929629236563753 },
     });
-    // Azure bills Foundry; Paperclip has no Azure price list.
-    expect(result.receipt).toMatchObject({ inputTokens: 99, outputTokens: 3, providerRequestId: "req-1", costCents: null, costStatus: "unpriced" });
+    // Azure's retail price for Microsoft Decision 1: $0.042 per million tokens, input and output alike.
+    expect(result.receipt).toMatchObject({
+      inputTokens: 99, outputTokens: 3, providerRequestId: "req-1", costCents: "0.0004284", costStatus: "estimated",
+      pricingProvenance: { source: "rate_card", inputCentsPerMillion: "4.2000000" },
+    });
+  });
+
+  it("prices a decision model Foundry does not name as Microsoft Decision 1 at the highest decision-model price", async () => {
+    const result = await decide(vi.fn(async () => json({ ...observed, model: "microsoft-decision-1.1" })));
+    expect(result.receipt).toMatchObject({ costCents: "0.0005100", costStatus: "estimated", pricingProvenance: { inputCentsPerMillion: "5.0000000" } });
   });
 
   it("renews a token Foundry refuses, once", async () => {
