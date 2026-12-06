@@ -1156,6 +1156,23 @@ paused tasks are continued as usual. Messages are fixed text by failure kind
 (signed out or expired, `az` missing, timed out, unusable reply) and never
 include what `az` printed.
 
+Connection pools (2026-12-05): a Foundry connection can be a pool member with the
+Claude ACP harness (`acpx` + `claude`), like a direct Claude account. Its
+deployments, not Claude Code's model IDs, decide what the member may run:
+`poolMemberRuntimeConfig` takes the member connection's routing (loaded with
+`memberRoutings`), so saving a pool refuses a Foundry member whose model is not
+one of its deployments, and a task's model override applies only when it names
+one of them; any other override falls back to the member's model with the usual
+note. The pool's model list (`GET /companies/:id/adapters/:type/models?poolId=`)
+offers a Foundry member's deployments, and the pool editor starts a new Foundry
+member on its first deployment and suggests the rest. Efforts follow the
+deployment name (`claudeLocalReasoningEffortsForModel`): a Claude model ID gets
+that model's efforts, and any other name gets low, medium, and high; an effort
+outside them is dropped with a note. Usage-aware pools read the member's
+Check usage result (above); how the external router plugin weighs it is not
+verified here. Members still run only in local environments, and a host that is
+signed out pauses the task as described above.
+
 ### Gateway completion compatibility
 
 Provider-facing `paperclip_finish` accepts an omitted or `null` continuation for
