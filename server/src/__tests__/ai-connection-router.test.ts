@@ -12,6 +12,10 @@ import { aiConnectionRouterService, AiConnectionPoolExhausted, poolMemberRuntime
 import { aiConnectionSessionCompatibilityInputs } from "../services/ai-connection-session.js";
 import { projectPaperclipRunnerTaskConfig, resolvePaperclipRunnerNativeProviderInput } from "../services/native-runtime/provider-profile.js";
 import { aiConnectionService } from "../services/ai-connections.js";
+import { recordFoundryRateLimits, resetFoundryRateLimits } from "../services/foundry-rate-limits.js";
+import { pluginManifestV1Schema } from "@paperclipai/shared";
+import routerPluginManifest from "../../../packages/plugins/plugin-connection-pool-router/src/manifest.js";
+import { routeAiConnection } from "../../../packages/plugins/plugin-connection-pool-router/src/routing.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { managedAiSessionFingerprintConfig, prepareManagedAiRuntime } from "../services/ai-connection-runtime.js";
 import { secretService } from "../services/secrets.js";
@@ -599,6 +603,35 @@ describe("Azure AI Foundry pool members", () => {
       .toMatchObject({ model: "team-haiku", modelReasoningEffort: "high" });
     expect(poolMemberRuntimeConfig(custom, "paperclip_runner", { overrides: { modelReasoningEffort: "max" }, routing }))
       .toMatchObject({ notes: ["Effort override is unavailable for this member; using its default."] });
+  });
+
+  it("routes a usage-aware pool around a Foundry deployment that is out of tokens, with the connection pool router plugin", async () => {
+    expect(pluginManifestV1Schema.safeParse(routerPluginManifest).success).toBe(true);
+    // The host's router service with the plugin's own routing as its worker.
+    const routed = aiConnectionRouterService(db, { isRunning: () => true,
+      call: async (_id: string, _method: string, routeRequest: AiConnectionRouterRequest) => routeAiConnection(routeRequest) } as unknown as PluginWorkerManager);
+    // Foundry reported the member's deployment out of tokens for this minute.
+    const observedAt = Date.now();
+    recordFoundryRateLimits(foundry.binding.connectionId, "claude-sonnet-5-5", new Headers({
+      "x-ratelimit-key": "claude-sonnet-5-5", "x-ratelimit-renewalperiod-tokens": "60",
+      "x-ratelimit-limit-tokens": "1000", "x-ratelimit-remaining-tokens": "0",
+    }), observedAt);
+    try {
+      const save = (name: string, poolMembers: AiConnectionPoolMember[]) => routed.save(pluginKey, { companyId,
+        config: { name, enabled: true, mode: "usage_aware", thresholdPercent: 90, members: poolMembers } }, "alice");
+      const mixed = await save("Foundry and Codex", [foundry, members[0]!]);
+      const selected = await routed.resolve({ companyId, poolId: mixed.id, agentId, userId: "alice", adapterType: "paperclip_runner", taskKey: "plugin-usage" });
+      expect(selected.memberId).toBe(members[0]!.id);
+
+      // With only the Foundry member, the pool waits for its per-minute window to reset.
+      const only = await save("Foundry only", [foundry]);
+      const waiting = await routed.resolve({ companyId, poolId: only.id, agentId, userId: "alice", adapterType: "paperclip_runner", taskKey: "plugin-wait" })
+        .then(() => null, (error: unknown) => error);
+      expect(waiting).toBeInstanceOf(AiConnectionPoolExhausted);
+      expect(Date.parse((waiting as AiConnectionPoolExhausted).retryAt)).toBe(observedAt + 60_000);
+    } finally {
+      resetFoundryRateLimits();
+    }
   });
 
   it("saves only deployments as Foundry member models and routes a task's deployment override", async () => {
