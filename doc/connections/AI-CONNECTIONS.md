@@ -1038,8 +1038,8 @@ keeps working; the session identity ends in `azure-cli`. Because the sign-in
 exists only on this host, these connections run only in local environments, and
 runs or tests on SSH or sandbox targets are refused. Claude usage is recorded as metered API usage
 billed by `azure_foundry` on the legacy Claude lanes and the New Runner alike
-(`aiRoutingBiller`), so it is never priced at Anthropic's direct list prices; the
-recorded cost is the one Claude Code reports, not Azure's invoice. The signed-in identity needs the **Cognitive Services
+(`aiRoutingBiller`). The legacy lane records the cost Claude Code reports; where
+no cost is reported, the Anthropic rate card prices it (see Pricing below). The signed-in identity needs the **Cognitive Services
 User** role on the resource.
 
 Quota (2026-12-05): every Foundry response, a 429 included, reports the
@@ -1073,8 +1073,7 @@ is involved: `runTextGenerationProvider` gets a token from the host's Azure CLI
 on a 401. If `az` cannot issue a token, the attempt ends as
 `provider_auth_failed` with nothing sent and nothing charged. Their cost events
 record `azure-foundry` as provider and biller, the catalog slug every routed
-connection's fast responses record, and are unpriced unless Foundry reports a
-cost.
+connection's fast responses record, priced from the Anthropic rate card.
 
 Check usage (2026-12-05): `supportsAiConnectionUsage` takes the connection's
 routing and is true for Foundry. `probeUsage` answers from the same proxy
@@ -1106,7 +1105,28 @@ later removed from the connection makes checks fall back to built-in detection
 OpenRouter), so its cost event reads provider `anthropic`, biller
 `azure_foundry`. Both features keep a Foundry connection without a stored
 secret: their admission skips the secret-revision fence that key connections
-use. Decisions and checks are unpriced, as Paperclip has no Azure price list.
+use.
+
+Pricing (2026-12-05): Azure bills Claude on Foundry through Anthropic's Azure
+Marketplace plans (`claude-<model>-ccu-plan`, and the shared
+`claude-ccu-azure-hosted-plan` and `claude-ccu-anthropic-hosted-plan`) in $0.01
+units, so neither Azure's Retail Prices API nor the Foundry model catalog lists a
+per-token Claude price. Setting a pay-as-you-go subscription's usage details
+(`Microsoft.Consumption/usageDetails`) against the resource's per-deployment token
+metrics (`InputTokens`, `OutputTokens`, `cacheReadInputTokens`,
+`ephemeral5mInputTokens`, `ephemeral1hInputTokens`) for 2026-11-20 to 2026-12-04
+showed each plan's charges within 0-1.8% of Anthropic's list prices, and 0.3% over
+the shared plans. `priceAnthropicReceipt` therefore prices Claude billed by
+`azure_foundry` with the same rate card, saying so in its provenance; a cost
+the adapter reports still takes precedence, and negotiated Azure discounts are not
+applied. This covers New Runner runs, live budget projections, lost-receipt
+estimates, fast responses, responsibility summaries (`rateCardReceipt` in
+`provider-usage.ts`), and prompt injection checks. A deployment named other than a
+Claude model ID, outside every Claude family, stays unpriced. Decisions use
+Azure's retail price for Microsoft decision models, which charges input and output
+tokens alike: $0.042 per million when Foundry reports `microsoft-decision-1`, and
+otherwise the highest decision-model price, $0.05 (Decision 1.1, Data Zone).
+Amazon Bedrock's prices are not verified, so its usage stays unpriced.
 
 ### Gateway completion compatibility
 
