@@ -1038,7 +1038,9 @@ keeps working; the session identity ends in `azure-cli`. Because the sign-in
 exists only on this host, these connections run only in local environments, and
 runs or tests on SSH or sandbox targets are refused. They are not offered for
 fast responses or decisions. Claude usage is recorded as metered API usage
-billed by `azure_foundry`. The signed-in identity needs the **Cognitive Services
+billed by `azure_foundry` on the legacy Claude lanes and the New Runner alike
+(`aiRoutingBiller`), so it is never priced at Anthropic's direct list prices; the
+recorded cost is the one Claude Code reports, not Azure's invoice. The signed-in identity needs the **Cognitive Services
 User** role on the resource. Plugin-runner Claude, which refuses all routing,
 other harnesses, and managed or workload identity in place of the Azure CLI are
 not part of this implementation.

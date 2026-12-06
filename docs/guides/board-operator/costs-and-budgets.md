@@ -22,7 +22,7 @@ Every cost event has a billing type. The billing type decides whether the event 
 | `subscription_overage`, `credits`, `fixed` | The reported cost, if there is one | Yes, for the reported cost |
 | `unknown` | The reported cost, if there is one | Yes, for the reported cost |
 
-An agent runs on a subscription when its adapter signs in with a subscription account instead of an API key. For example, Claude Code reports subscription billing when it runs without `ANTHROPIC_API_KEY` and without Bedrock. Codex reports it when it runs without `OPENAI_API_KEY`.
+An agent runs on a subscription when its adapter signs in with a subscription account instead of an API key. For example, Claude Code reports subscription billing when it runs without `ANTHROPIC_API_KEY`, without Bedrock, and without an Azure AI Foundry connection (which is billed as `metered_api` by `azure_foundry`). Codex reports it when it runs without `OPENAI_API_KEY`.
 
 For these agents:
 

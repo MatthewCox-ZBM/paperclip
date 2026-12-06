@@ -117,6 +117,7 @@ export function providerDisplayName(provider: string): string {
   const map: Record<string, string> = {
     anthropic: "Anthropic",
     aws_bedrock: "AWS Bedrock",
+    azure_foundry: "Azure AI Foundry",
     openai: "OpenAI",
     openrouter: "OpenRouter",
     ollama: "Ollama",
