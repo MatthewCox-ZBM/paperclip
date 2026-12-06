@@ -86,3 +86,47 @@ describe("prompt injection provider", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+describe("prompt injection checks through Azure AI Foundry", () => {
+  const routing = {
+    kind: "azure_foundry", protocol: "messages", auth: "azure_cli", baseUrl: "https://my-res.services.ai.azure.com",
+    tenantId: "contoso.onmicrosoft.com", models: [{ id: "claude-haiku-5-5" }],
+  } as const;
+  const foundryInput = { ...input, credential: "", model: "claude-haiku-5-5", routing };
+  const message = (text: string) => json({
+    id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_reason: "end_turn", stop_sequence: null,
+    content: [{ type: "text", text }], usage: { input_tokens: 900, output_tokens: 20 },
+  });
+  const tokens = (token: string) => ({ getToken: vi.fn(async () => token), forget: vi.fn() });
+
+  it("classifies with the connection's Claude deployment and the host's Entra token, under the same policy", async () => {
+    const fetch = vi.fn(async () => message('{"violation":true,"findings":["ignore_previous_instructions"]}'));
+    const azureCliTokens = tokens("entra-1");
+    const result = await runPromptInjectionProvider(foundryInput, { fetch, azureCliTokens });
+    expect(result).toMatchObject({
+      verdict: { violation: true, findings: ["ignore_previous_instructions"] },
+      receipt: { inputTokens: 900, outputTokens: 20, costCents: null, costStatus: "unpriced" },
+    });
+    expect(azureCliTokens.getToken).toHaveBeenCalledWith("contoso.onmicrosoft.com");
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://my-res.services.ai.azure.com/anthropic/v1/messages");
+    const headers = new Headers(init.headers);
+    expect(headers.get("authorization")).toBe("Bearer entra-1");
+    expect(headers.get("x-api-key")).toBeNull();
+    expect(headers.get("x-openrouter-title")).toBeNull();
+    const sent = JSON.parse(String(init.body));
+    expect(sent).toMatchObject({ model: "claude-haiku-5-5", max_tokens: 4096 });
+    expect(JSON.stringify(sent.system)).toContain("tool-result-v1");
+    expect(sent.tools).toBeUndefined();
+  });
+
+  it("falls back without charging when the host's Azure CLI cannot issue a token", async () => {
+    const fetch = vi.fn();
+    const result = await runPromptInjectionProvider(foundryInput, {
+      fetch, azureCliTokens: { getToken: vi.fn(async () => { throw new Error("az: secret-detail"); }), forget: vi.fn() },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ errorCode: "provider_auth_failed", noProviderWork: true, receipt: { costCents: "0.0000000" } });
+    expect(JSON.stringify(result)).not.toContain("secret-detail");
+  });
+});

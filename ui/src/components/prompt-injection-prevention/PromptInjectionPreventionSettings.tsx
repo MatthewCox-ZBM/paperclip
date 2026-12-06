@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Cloud } from "lucide-react";
 import { PROMPT_INJECTION_DEFAULT_MODEL, updatePromptInjectionPreventionSchema,
   type PromptInjectionPreventionSettings, type UpdatePromptInjectionPrevention,
   type PromptInjectionTestResult, type AiManagedConnectionSummary } from "@paperclipai/shared";
@@ -16,6 +17,15 @@ import { Link } from "@/lib/router";
 const editable = (s: PromptInjectionPreventionSettings): UpdatePromptInjectionPrevention => ({
   enabled: s.enabled, connectionId: s.connectionId, grantId: s.grantId, model: s.model,
 });
+/**
+ * The model to keep or suggest when a connection is chosen. An Azure AI Foundry connection checks with one of its own
+ * Claude deployments; an OpenRouter connection keeps an OpenRouter model ID, or starts from the default.
+ */
+function modelForChoice(choice: AiManagedConnectionSummary, previous: AiManagedConnectionSummary | undefined, current: string): string {
+  if (choice.routing?.kind === "azure_foundry")
+    return choice.routing.models.some(m => m.id === current) ? current : choice.routing.models[0]?.id ?? "";
+  return current && previous?.routing?.kind !== "azure_foundry" ? current : PROMPT_INJECTION_DEFAULT_MODEL;
+}
 export function PromptInjectionPreventionSettingsView({ settings, choices, models = [], newlyConnectedId, saving, testing, error, result,
   onSave, onTest, onAdd, onConnectionChange, onDraftChange,
 }: {
@@ -37,7 +47,7 @@ export function PromptInjectionPreventionSettingsView({ settings, choices, model
     const c = choices.find(c => c.id === newlyConnectedId);
     if (!c) return;
     appliedConnection.current = newlyConnectedId;
-    setDraft(d => ({ ...d, connectionId: c.id, grantId: c.grantId, model: d.model || PROMPT_INJECTION_DEFAULT_MODEL, enabled: true }));
+    setDraft(d => ({ ...d, connectionId: c.id, grantId: c.grantId, model: modelForChoice(c, choices.find(x => x.grantId === d.grantId), d.model), enabled: true }));
     onConnectionChange?.(c.id);
   }, [newlyConnectedId, choices, onConnectionChange]);
   const selected = choices.find(c => c.grantId === draft.grantId);
@@ -47,13 +57,14 @@ export function PromptInjectionPreventionSettingsView({ settings, choices, model
     <p className="text-sm text-muted-foreground">Check tool results for instructions that could redirect your agents. The selected provider receives tool content and charges API usage. Built-in detection is used when the model is unavailable.</p>
     <ConnectionChoiceList selectedId={draft.grantId ?? undefined} disabled={saving || testing}
       choices={choices.map(c => ({ id: c.grantId, name: c.name, description: c.status === "connected" ? "Connected" : "Needs attention",
-        icon: <AppLogo name="OpenRouter" brandKey="openrouter" size={24} /> }))}
+        icon: c.routing?.kind === "azure_foundry" ? <Cloud className="size-6" aria-label="Azure AI Foundry" />
+          : <AppLogo name="OpenRouter" brandKey="openrouter" size={24} /> }))}
       onSelect={grantId => {
         const c = choices.find(c => c.grantId === grantId)!;
-        setDraft(d => ({ ...d, connectionId: c.id, grantId, model: d.model || PROMPT_INJECTION_DEFAULT_MODEL, enabled: true }));
+        setDraft(d => ({ ...d, connectionId: c.id, grantId, model: modelForChoice(c, choices.find(x => x.grantId === d.grantId), d.model), enabled: true }));
         onConnectionChange?.(c.id);
       }} />
-    {!choices.length && <p className="text-sm text-muted-foreground">Add a shared OpenRouter API connection to use model checks.</p>}
+    {!choices.length && <p className="text-sm text-muted-foreground">Add a shared OpenRouter API connection, or a shared Azure AI Foundry connection, to use model checks.</p>}
     <div className="flex items-center gap-3">
       {onAdd && <Button variant="outline" size="sm" disabled={saving || testing} onClick={onAdd}>Add OpenRouter connection</Button>}
       <Link to="/apps" className="text-sm underline underline-offset-4">Manage connections</Link>
@@ -62,7 +73,7 @@ export function PromptInjectionPreventionSettingsView({ settings, choices, model
       {(!selected || selected.status !== "connected") && <p role="status" className="text-sm text-muted-foreground">The saved connection is unavailable. Choose a replacement, disable model checks, or clear the selection. Built-in detection stays active.</p>}
       <div className="space-y-2">
         <label htmlFor={`${modelId}-input`} className="text-sm font-medium">Model</label>
-        <Input id={`${modelId}-input`} list={modelId} value={draft.model} placeholder={PROMPT_INJECTION_DEFAULT_MODEL}
+        <Input id={`${modelId}-input`} list={modelId} value={draft.model} placeholder={selected?.routing?.kind === "azure_foundry" ? "Claude deployment name" : PROMPT_INJECTION_DEFAULT_MODEL}
           onChange={e => setDraft(d => ({ ...d, model: e.target.value }))} />
         <datalist id={modelId}>{models.map(m => <option key={m.id} value={m.id}>{m.label ?? m.id}</option>)}</datalist>
       </div>

@@ -3,11 +3,11 @@ import { randomUUID } from "node:crypto";
 import { and, eq, lt, sql } from "drizzle-orm";
 import { agents, budgetReservations, companies, companyPromptInjectionPrevention,
   promptInjectionInvocations, companySecrets, heartbeatRuns, runIdentityContexts, issues, projects, costEvents, type Db } from "@paperclipai/db";
-import { PROMPT_INJECTION_DEFAULT_MODEL, PROMPT_INJECTION_POLICY_VERSION, decisionProviderForConnection,
-  updatePromptInjectionPreventionSchema, centsToUnits, unitsToCents,
+import { PROMPT_INJECTION_DEFAULT_MODEL, PROMPT_INJECTION_POLICY_VERSION, aiRoutingStoresCredential, promptInjectionProviderForConnection,
+  updatePromptInjectionPreventionSchema, centsToUnits, unitsToCents, type AiProviderRouting, type PromptInjectionProvider,
   type PromptInjectionPreventionSettings, type UpdatePromptInjectionPrevention, type PromptInjectionModelOutcome,
   type PromptInjectionFallbackReason, type PromptInjectionTestResult, type DecisionUsage } from "@paperclipai/shared";
-import { HttpError, forbidden } from "../errors.js";
+import { HttpError, forbidden, unprocessable } from "../errors.js";
 import { aiConnectionService } from "./ai-connections.js";
 import { withAccountingTransaction, withOperationAccountingTransaction } from "./accounting-transaction.js";
 import { withBudgetSpan } from "./budget-tracing.js";
@@ -38,6 +38,10 @@ export interface PromptInjectionContext {
   toolName: string;
   toolType: string;
 }
+/** An Azure AI Foundry connection checks with one of its own Claude deployments; OpenRouter takes any model ID. */
+function modelServedBy(connection: { provider: PromptInjectionProvider; routing?: AiProviderRouting }, model: string): boolean {
+  return connection.provider !== "azure_foundry" || Boolean(connection.routing?.models.some((deployment) => deployment.id === model));
+}
 class PromptInjectionUnavailable extends Error {
   constructor(readonly reason: PromptInjectionFallbackReason) { super(reason); }
 }
@@ -62,14 +66,17 @@ export function promptInjectionPreventionService(db: Db, options: {
   async function choices(companyId: string, userId: string) {
     const connections = aiConnectionService(db);
     if (!(await connections.membership(companyId, userId))) throw forbidden();
-    return (await connections.list(companyId, userId)).filter(row => row.ownership === "shared" && decisionProviderForConnection(row) === "openrouter");
+    return (await connections.list(companyId, userId)).filter(row => row.ownership === "shared" && promptInjectionProviderForConnection(row) !== null);
   }
   async function configure(companyId: string, userId: string, input: UpdatePromptInjectionPrevention) {
     const data = updatePromptInjectionPreventionSchema.parse(input);
     await withAccountingTransaction(db, companyId, async (tx, publications) => {
       const [previous] = await tx.select().from(companyPromptInjectionPrevention).where(eq(companyPromptInjectionPrevention.companyId, companyId));
       const disabling = !data.enabled && previous?.connectionId === data.connectionId && previous?.grantId === data.grantId;
-      if (!disabling && data.connectionId && data.grantId) await aiConnectionService(tx).selectPromptInjectionPrevention({ companyId, userId, connectionId: data.connectionId, grantId: data.grantId });
+      if (!disabling && data.connectionId && data.grantId) {
+        const connection = await aiConnectionService(tx).selectPromptInjectionPrevention({ companyId, userId, connectionId: data.connectionId, grantId: data.grantId });
+        if (!modelServedBy(connection, data.model)) throw unprocessable("Choose one of this Azure AI Foundry connection's deployments as the model.");
+      }
       const values = { ...data, companyId, updatedAt: new Date() };
       await tx.insert(companyPromptInjectionPrevention).values(values).onConflictDoUpdate({ target: companyPromptInjectionPrevention.companyId, set: values });
       await logActivity(tx, { companyId, actorType: "user", actorId: userId, action: "prompt_injection_prevention.configured", entityType: "company", entityId: companyId, details: data }, publications);
@@ -108,6 +115,8 @@ export function promptInjectionPreventionService(db: Db, options: {
     const connection = await aiConnectionService(executor).selectPromptInjectionPrevention({ companyId: context.companyId,
       connectionId: config.connectionId, grantId: config.grantId, userId, agentId,
       sponsoredBackground: context.source === "gateway" && !userId });
+    // A Foundry connection's deployment list can change after the model was saved.
+    if (!modelServedBy(connection, config.model)) throw new PromptInjectionUnavailable("incompatible_connection");
     return { config, connection, userId, agentId, runId, identityContextId, issueId, projectId, admissionAgent, actorType: context.actorType, actorId: context.actorId };
   }
   async function settle(invocation: typeof promptInjectionInvocations.$inferSelect, outcome: PromptInjectionProviderOutcome) {
@@ -164,7 +173,8 @@ export function promptInjectionPreventionService(db: Db, options: {
         usageKind: "prompt_injection", responsibleUserId: invocation.responsibleUserId, ...links,
         // Run attribution lives on the invocation. Run receipt reconciliation must not ingest this independent charge.
         heartbeatRunId: null, idempotencyKey: `prompt-injection:${invocation.id}`,
-        provider: invocation.model.split("/")[0] || "openrouter", biller: "openrouter",
+        // Foundry checks run on its Claude deployments; OpenRouter model IDs name their maker before the slash.
+        provider: invocation.biller === "azure_foundry" ? "anthropic" : invocation.model.split("/")[0] || "openrouter", biller: invocation.biller ?? "openrouter",
         billingType: "metered_api", costStatus: receipt.costStatus, model: invocation.model,
         inputTokens: receipt.inputTokens ?? 0, outputTokens: receipt.outputTokens ?? 0, costCents: receipt.costCents ?? "0",
         providerRequestId: receipt.providerRequestId, pricingProvenance: receipt.pricingProvenance, occurredAt: invocation.startedAt,
@@ -187,10 +197,12 @@ export function promptInjectionPreventionService(db: Db, options: {
     try { selected = await resolve(context); }
     catch (error) { const reason = unavailableReason(error); if (reason) return { status: "unavailable", reason }; throw error; }
     if (!promptInjectionRequestFits(prompt, selected.config.model)) return { status: "unavailable", reason: "input_too_large" };
+    // An Azure AI Foundry connection keeps no secret: the host's Azure CLI sign-in authenticates it.
+    const storesCredential = aiRoutingStoresCredential(selected.connection.routing);
     const secretId = selected.connection.grant.credentialSecretRefs.find(ref => ref.configPath === "ai.credential")?.secretId;
-    const [credentialSnapshot] = secretId ? await db.select({ id: companySecrets.id, status: companySecrets.status, version: companySecrets.latestVersion })
+    const [credentialSnapshot] = storesCredential && secretId ? await db.select({ id: companySecrets.id, status: companySecrets.status, version: companySecrets.latestVersion })
       .from(companySecrets).where(and(eq(companySecrets.companyId, context.companyId), eq(companySecrets.id, secretId))) : [];
-    if (!credentialSnapshot || credentialSnapshot.status !== "active") return { status: "unavailable", reason: "connection_unavailable" };
+    if (storesCredential && (!credentialSnapshot || credentialSnapshot.status !== "active")) return { status: "unavailable", reason: "connection_unavailable" };
     let credential: string;
     try { credential = await aiConnectionService(db).credential(selected.connection, 0, { responsibleUserId: selected.userId,
       actorType: selected.actorType, actorId: selected.actorId, issueId: selected.issueId, heartbeatRunId: selected.runId }); }
@@ -216,17 +228,19 @@ export function promptInjectionPreventionService(db: Db, options: {
         || current.config.connectionId !== selected.config.connectionId || current.config.grantId !== selected.config.grantId
         || current.config.model !== selected.config.model
         || current.projectId !== selected.projectId
-        || current.connection.grant.credentialSecretRefs.find(ref => ref.configPath === "ai.credential")?.secretId !== credentialSnapshot.id
+        || current.connection.grant.credentialSecretRefs.find(ref => ref.configPath === "ai.credential")?.secretId !== credentialSnapshot?.id
         || current.userId !== selected.userId || current.identityContextId !== selected.identityContextId
         || current.connection.grant.updatedAt.getTime() !== selected.connection.grant.updatedAt.getTime()
         || current.connection.connection.updatedAt.getTime() !== selected.connection.connection.updatedAt.getTime())
         return { reason: "connection_unavailable" as const };
       // Secret changes do not update the connection revision. Serialize against
       // rotation/revocation through this invocation's admission.
-      const [currentSecret] = await tx.select({ status: companySecrets.status, version: companySecrets.latestVersion }).from(companySecrets)
-        .where(and(eq(companySecrets.companyId, context.companyId), eq(companySecrets.id, credentialSnapshot.id))).for("share");
-      if (!currentSecret || currentSecret.status !== "active" || currentSecret.version !== credentialSnapshot.version)
-        return { reason: "connection_unavailable" as const };
+      if (credentialSnapshot) {
+        const [currentSecret] = await tx.select({ status: companySecrets.status, version: companySecrets.latestVersion }).from(companySecrets)
+          .where(and(eq(companySecrets.companyId, context.companyId), eq(companySecrets.id, credentialSnapshot.id))).for("share");
+        if (!currentSecret || currentSecret.status !== "active" || currentSecret.version !== credentialSnapshot.version)
+          return { reason: "connection_unavailable" as const };
+      }
       const budgets = budgetServiceInTransaction(tx, publications);
       const { block, policies, observations } = await budgets.evaluateAdmission(context.companyId, current.agentId, { projectId: current.projectId });
       const agent = current.admissionAgent;
@@ -242,6 +256,7 @@ export function promptInjectionPreventionService(db: Db, options: {
         actorType: current.actorType, actorId: current.actorId, responsibleUserId: current.userId, agentId: current.agentId,
         issueId: current.issueId, projectId: current.projectId, runId: current.runId, identityContextId: current.identityContextId,
         connectionId: current.connection.connection.id, grantId: current.connection.grant.id, policyVersion: PROMPT_INJECTION_POLICY_VERSION, model: current.config.model!,
+        biller: current.connection.provider,
       }).returning();
       await tx.insert(budgetReservations).values({ companyId: context.companyId, promptInjectionInvocationId: invocation.id, agentId: current.agentId,
         projectId: current.projectId, amountCents: unitsToCents(amount), providerStartedAt: invocation.startedAt });
@@ -258,7 +273,7 @@ export function promptInjectionPreventionService(db: Db, options: {
           ...providerUsageReceipt(), inputTokens: 0, outputTokens: 0, costCents: "0.0000000", costStatus: "estimated",
           pricingProvenance: { source: "unknown", evidence: "Caller cancelled before provider dispatch" },
         } }
-      : await providerCall({ credential, model: invocation.model, prompt, signal });
+      : await providerCall({ credential, model: invocation.model, prompt, signal, routing: selected.connection.routing });
     await settle(invocation, outcome);
     signal?.throwIfAborted();
     const { inputTokens, outputTokens, costCents, costStatus } = outcome.receipt;

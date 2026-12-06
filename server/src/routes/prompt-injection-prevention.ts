@@ -33,7 +33,9 @@ export function promptInjectionPreventionRoutes(db: Db) {
     if (!(await canManageAiConnections(db, req, companyId))) throw forbidden();
     const choice = (await service.choices(companyId, userId)).find(c => c.id === req.query.connectionId);
     if (!choice) throw forbidden();
-    await aiConnectionService(db).selectPromptInjectionPrevention({ companyId, userId, connectionId: choice.id, grantId: choice.grantId });
+    const connection = await aiConnectionService(db).selectPromptInjectionPrevention({ companyId, userId, connectionId: choice.id, grantId: choice.grantId });
+    // A Foundry connection checks with one of its own deployments, never a catalog model.
+    if (connection.provider === "azure_foundry") return void res.json(connection.routing?.models ?? []);
     res.json((await listOpenRouterModels()).map(m => ({ ...m, id: m.id.replace(/^openrouter\//, "") })));
   });
   router.post("/companies/:companyId/prompt-injection-prevention/test", validate(z.object({}).strict()), async (req, res) => {

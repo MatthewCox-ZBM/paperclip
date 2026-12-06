@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AiManagedConnectionSummary } from "./ai-connections.js";
-import type { DecisionUsage } from "./decision-models.js";
+import { decisionProviderForConnection, type DecisionUsage } from "./decision-models.js";
 
 export const PROMPT_INJECTION_DEFAULT_MODEL = "openai/gpt-oss-safeguard-20b";
 export const PROMPT_INJECTION_DEADLINE_MS = 10_000;
@@ -17,6 +17,16 @@ export const promptInjectionVerdictSchema = z.object({
 }).strict().refine(v => v.violation === (v.findings.length > 0) && new Set(v.findings).size === v.findings.length,
   { message: "Findings must be unique and agree with the verdict" });
 export type PromptInjectionVerdict = z.infer<typeof promptInjectionVerdictSchema>;
+export type PromptInjectionProvider = "openrouter" | "azure_foundry";
+/**
+ * Who checks tool results for a connection: OpenRouter's official endpoint (any OpenRouter model ID), or an Azure AI
+ * Foundry connection's Claude deployment through the Paperclip host's Azure CLI sign-in.
+ */
+export function promptInjectionProviderForConnection(metadata: { provider: string; method: string; routing?: { kind: string; baseUrl?: string } }): PromptInjectionProvider | null {
+  if (metadata.method !== "api_key") return null;
+  if (metadata.routing?.kind === "azure_foundry") return "azure_foundry";
+  return decisionProviderForConnection(metadata) === "openrouter" ? "openrouter" : null;
+}
 export const updatePromptInjectionPreventionSchema = z.object({
   enabled: z.boolean(),
   connectionId: z.string().uuid().nullable(),
@@ -24,7 +34,7 @@ export const updatePromptInjectionPreventionSchema = z.object({
   model: z.string().trim().min(1).max(256).refine(v => !v.startsWith("openrouter/"),
     { message: "Use an OpenRouter API model ID without the openrouter/ prefix" }),
 }).strict().refine(v => Boolean(v.connectionId) === Boolean(v.grantId) && (!v.enabled || Boolean(v.connectionId)),
-  { message: "Choose a shared OpenRouter connection before enabling model checks" });
+  { message: "Choose a shared OpenRouter or Azure AI Foundry connection before enabling model checks" });
 export type UpdatePromptInjectionPrevention = z.infer<typeof updatePromptInjectionPreventionSchema>;
 export interface PromptInjectionPreventionSettings extends UpdatePromptInjectionPrevention { companyId: string }
 export interface PromptInjectionPreventionSettingsResponse {

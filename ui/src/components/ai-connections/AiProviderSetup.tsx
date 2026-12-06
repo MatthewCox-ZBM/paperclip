@@ -401,7 +401,7 @@ export function AiProviderSetup({
                 />
                 <span className="block">
                   A decision model deployed on this resource, such as Microsoft-Decision-1. With one, this connection can
-                  answer Paperclip decisions.
+                  answer Paperclip decisions. Prompt injection checks use one of the Claude deployments instead.
                 </span>
               </label>
               <p className="text-xs text-muted-foreground">

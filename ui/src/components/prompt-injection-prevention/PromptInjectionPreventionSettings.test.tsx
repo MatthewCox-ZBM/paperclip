@@ -98,3 +98,20 @@ it("keeps a selected draft after an API save failure and allows retry", async ()
     expect(container.textContent).not.toContain("Save changes before testing");
   } finally { act(() => root.unmount()); client.clear(); }
 });
+it("checks with a Foundry connection's own Claude deployment and returns to the OpenRouter default", async () => {
+  const foundry = {
+    ...choices[0]!, id: "10000000-0000-4000-8000-00000000000f", grantId: "20000000-0000-4000-8000-00000000000f", name: "Company Foundry",
+    provider: "anthropic" as const,
+    routing: { kind: "azure_foundry" as const, protocol: "messages" as const, auth: "azure_cli" as const,
+      baseUrl: "https://my-res.services.ai.azure.com", models: [{ id: "claude-haiku-5-5" }, { id: "claude-sonnet-5-5" }] },
+  };
+  const f = await mount(empty, [...choices, foundry]); try {
+    await f.click("Company Foundry");
+    const model = () => f.container.querySelector<HTMLInputElement>("input[list]")!;
+    expect(model().value).toBe("claude-haiku-5-5");
+    expect(model().placeholder).toBe("Claude deployment name");
+    expect(f.container.querySelector('[aria-label="Azure AI Foundry"]')).not.toBeNull();
+    await f.click("Company OpenRouter");
+    expect(model().value).toBe(PROMPT_INJECTION_DEFAULT_MODEL);
+  } finally { f.close(); }
+});

@@ -32,6 +32,8 @@ export const promptInjectionInvocations = pgTable("prompt_injection_invocations"
   grantId: uuid("grant_id").notNull(),
   policyVersion: text("policy_version").notNull(),
   model: text("model").notNull(),
+  /** Who bills the check: "azure_foundry" for an Azure AI Foundry deployment; null (older rows) or "openrouter" for OpenRouter. */
+  biller: text("biller"),
   violation: boolean("violation"),
   findings: jsonb("findings").$type<string[]>(),
   status: text("status").notNull().default("running"),

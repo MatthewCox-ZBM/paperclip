@@ -1,13 +1,17 @@
 import { generateText } from "ai";
+import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { OPENROUTER_ATTRIBUTION_HEADERS } from "@paperclipai/shared/openrouter-attribution";
 import {
+  aiRoutingBaseUrl, type AiProviderRouting,
   PROMPT_INJECTION_DEFAULT_MODEL, PROMPT_INJECTION_DEADLINE_MS, PROMPT_INJECTION_MAX_REQUEST_BYTES,
   PROMPT_INJECTION_MAX_OUTPUT_TOKENS, PROMPT_INJECTION_POLICY_VERSION, promptInjectionVerdictSchema,
   type PromptInjectionVerdict, type PromptInjectionFallbackReason,
 } from "@paperclipai/shared";
 import { providerUsageReceipt } from "./provider-usage.js";
 import type { DecisionProviderReceipt } from "./decision-model-provider.js";
+import type { AzureCliTokenSource } from "./azure-cli-token.js";
+import { foundryServerAuth, foundryTokenUnavailableReceipt } from "./foundry-server-auth.js";
 
 // Custom policy format: scope, violations, exceptions, then a closed output contract.
 export const PROMPT_INJECTION_POLICY = `# Tool-result prompt injection policy ${PROMPT_INJECTION_POLICY_VERSION}
@@ -63,26 +67,45 @@ export interface PromptInjectionProviderOutcome {
   receipt: DecisionProviderReceipt;
 }
 const object = (v: unknown): Record<string, unknown> => v && typeof v === "object" ? v as Record<string, unknown> : {};
+/**
+ * One classification. OpenRouter connections use OpenRouter's chat API with the connection's key; an Azure AI Foundry
+ * connection (`routing.kind === "azure_foundry"`) uses one of its Claude deployments through Anthropic Messages, with a
+ * token from the Paperclip host's Azure CLI sign-in. The policy, output contract, and byte limit are the same.
+ */
 export async function runPromptInjectionProvider(input: {
   credential: string; model: string; prompt: string; signal?: AbortSignal;
-}, options: { fetch?: typeof fetch; deadlineMs?: number } = {}): Promise<PromptInjectionProviderOutcome> {
+  routing?: AiProviderRouting;
+}, options: { fetch?: typeof fetch; deadlineMs?: number; azureCliTokens?: AzureCliTokenSource } = {}): Promise<PromptInjectionProviderOutcome> {
   input.signal?.throwIfAborted();
   let receipt = providerUsageReceipt();
   if (!promptInjectionRequestFits(input.prompt, input.model)) return { receipt, errorCode: "input_too_large", noProviderWork: true };
+  const foundry = input.routing?.kind === "azure_foundry" ? input.routing : undefined;
+  let foundryAuth: Awaited<ReturnType<typeof foundryServerAuth>> | undefined;
+  if (foundry) {
+    try {
+      foundryAuth = await foundryServerAuth(foundry, { tokens: options.azureCliTokens, fetch: options.fetch });
+    } catch {
+      // The receipt never carries what az printed.
+      return { errorCode: "provider_auth_failed", noProviderWork: true, receipt: foundryTokenUnavailableReceipt() };
+    }
+  }
   let requestTooLarge = false;
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(new DOMException("Classifier deadline expired", "TimeoutError")), options.deadlineMs ?? PROMPT_INJECTION_DEADLINE_MS);
   const signal = input.signal ? AbortSignal.any([input.signal, deadline.signal]) : deadline.signal;
   try {
-    const native = createOpenRouter({ apiKey: input.credential, headers: OPENROUTER_ATTRIBUTION_HEADERS,
-      fetch: (url, init) => {
-        if (typeof init?.body === "string" && Buffer.byteLength(init.body, "utf8") > PROMPT_INJECTION_MAX_REQUEST_BYTES) {
-          requestTooLarge = true;
-          throw new Error("Classifier request exceeds byte limit");
-        }
-        return (options.fetch ?? globalThis.fetch)(url, { ...init, redirect: "error" });
-      },
-    }).chat(input.model, { usage: { include: true } });
+    // The byte limit holds at the fetch boundary whatever the provider SDK serializes.
+    const bounded = (send: typeof fetch): typeof fetch => (url, init) => {
+      if (typeof init?.body === "string" && Buffer.byteLength(init.body, "utf8") > PROMPT_INJECTION_MAX_REQUEST_BYTES) {
+        requestTooLarge = true;
+        throw new Error("Classifier request exceeds byte limit");
+      }
+      return send(url, { ...init, redirect: "error" });
+    };
+    const native = foundry && foundryAuth
+      ? createAnthropic({ baseURL: `${aiRoutingBaseUrl(foundry, "claude_local")}/v1`, authToken: foundryAuth.token, fetch: bounded(foundryAuth.fetch) })(input.model)
+      : createOpenRouter({ apiKey: input.credential, headers: OPENROUTER_ATTRIBUTION_HEADERS, fetch: bounded(options.fetch ?? globalThis.fetch) })
+        .chat(input.model, { usage: { include: true } });
     const model = { ...native, specificationVersion: native.specificationVersion, provider: native.provider,
       modelId: native.modelId, supportedUrls: native.supportedUrls, doStream: native.doStream.bind(native),
       async doGenerate(args: Parameters<typeof native.doGenerate>[0]) {
@@ -92,6 +115,8 @@ export async function runPromptInjectionProvider(input: {
       },
     };
     const result = await generateText({ model, system: PROMPT_INJECTION_POLICY, prompt: input.prompt,
+      // Thinking stays off, as for fast responses: the policy asks for the verdict alone.
+      ...(foundry ? { providerOptions: { anthropic: { thinking: { type: "disabled" as const } } } } : {}),
       maxOutputTokens: PROMPT_INJECTION_MAX_OUTPUT_TOKENS, maxRetries: 0, abortSignal: signal,
       telemetry: { isEnabled: false, recordInputs: false, recordOutputs: false },
     });
@@ -118,7 +143,7 @@ export async function runPromptInjectionProvider(input: {
       pricingProvenance: { source: "unknown", evidence: requestTooLarge ? "Request exceeded byte limit before dispatch" : `Provider rejected request (HTTP ${status})` } };
     // The service settles this receipt before propagating caller cancellation.
     return { receipt, noProviderWork, errorCode: requestTooLarge ? "input_too_large" : signal.aborted ? "timeout" : status === 401 || status === 403 ? "provider_auth_failed"
-      : status === 429 ? "provider_rate_limited" : status === 413 || (status === 400 && /context.length|context_length|too many tokens/i.test(String(failure.responseBody)))
+      : status === 429 ? "provider_rate_limited" : status === 413 || (status === 400 && /context.length|context_length|too many tokens|prompt is too long/i.test(String(failure.responseBody)))
         ? "input_too_large" : "provider_failed" };
   } finally { clearTimeout(timer); }
 }

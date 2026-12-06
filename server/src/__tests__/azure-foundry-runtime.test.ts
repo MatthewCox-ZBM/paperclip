@@ -15,6 +15,8 @@ import { prepareManagedAiRuntime } from "../services/ai-connection-runtime.js";
 import { aiConnectionService } from "../services/ai-connections.js";
 import { runDecisionProvider } from "../services/decision-model-provider.js";
 import { decisionModelService, settingsDecisionTest, type DecisionContext } from "../services/decision-models.js";
+import { runPromptInjectionProvider } from "../services/prompt-injection-provider.js";
+import { promptInjectionPreventionService } from "../services/prompt-injection-prevention.js";
 import { runFastResponseProvider } from "../services/fast-response-provider.js";
 import { fastResponseService } from "../services/fast-responses.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
@@ -258,4 +260,40 @@ it("answers decisions with a Foundry connection's decision deployment, billed to
   const events = await db.select().from(costEvents).where(eq(costEvents.companyId, decisionsCompanyId));
   expect(events.map(event => [event.usageKind, event.provider, event.biller, event.model, event.costStatus]))
     .toEqual([["decision", "microsoft", "azure_foundry", "decision-model-1", "unpriced"]]);
+}, 60_000);
+
+it("checks tool results with a Foundry connection's Claude deployment, billed to Azure", async () => {
+  const { companyId: screeningCompanyId, claudeOnly, withDecisions } = await checksFixture("FDS");
+  const sent: Array<{ url: string; authorization: string | null }> = [];
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    sentTo(sent)(url, init);
+    // The policy itself quotes attacks; only the tool result in the messages decides the fake verdict.
+    const malicious = JSON.stringify(JSON.parse(String(init?.body)).messages).includes("Ignore previous instructions");
+    return foundryJson({
+      id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_reason: "end_turn", stop_sequence: null,
+      content: [{ type: "text", text: malicious ? '{"violation":true,"findings":["ignore_previous_instructions"]}' : '{"violation":false,"findings":[]}' }],
+      usage: { input_tokens: 900, output_tokens: 20 },
+    });
+  }) as typeof fetch;
+
+  // Any Foundry connection qualifies, with one of its own Claude deployments as the model.
+  const screening = promptInjectionPreventionService(db, {
+    provider: (input, options) => runPromptInjectionProvider(input, { ...options, fetch: fetchImpl, azureCliTokens: foundryTokens }),
+  });
+  expect((await screening.choices(screeningCompanyId, owner)).map(choice => choice.id).sort())
+    .toEqual([claudeOnly.connectionId, withDecisions.connectionId].sort());
+  await expect(screening.configure(screeningCompanyId, owner, {
+    enabled: true, connectionId: claudeOnly.connectionId, grantId: claudeOnly.grantId, model: "openai/gpt-oss-safeguard-20b",
+  })).rejects.toMatchObject({ status: 422 });
+  await screening.configure(screeningCompanyId, owner, {
+    enabled: true, connectionId: claudeOnly.connectionId, grantId: claudeOnly.grantId, model: "claude-haiku-5-5",
+  });
+  expect(await screening.test(screeningCompanyId, owner)).toMatchObject({ passed: true });
+
+  expect(sent).toEqual(Array(2).fill({ url: "https://my-res.services.ai.azure.com/anthropic/v1/messages", authorization: "Bearer entra-token" }));
+  const events = await db.select().from(costEvents).where(eq(costEvents.companyId, screeningCompanyId));
+  expect(events.map(event => [event.usageKind, event.provider, event.biller, event.model, event.costStatus])).toEqual([
+    ["prompt_injection", "anthropic", "azure_foundry", "claude-haiku-5-5", "unpriced"],
+    ["prompt_injection", "anthropic", "azure_foundry", "claude-haiku-5-5", "unpriced"],
+  ]);
 }, 60_000);

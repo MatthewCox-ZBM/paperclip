@@ -1,0 +1,1 @@
+ALTER TABLE "prompt_injection_invocations" ADD COLUMN "biller" text;

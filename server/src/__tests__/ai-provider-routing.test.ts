@@ -12,6 +12,7 @@ import {
   decisionModelForConnection,
   decisionProviderForConnection,
   isAiConnectionCompatible,
+  promptInjectionProviderForConnection,
 } from "@paperclipai/shared";
 import { managedProviderRouting } from "../services/ai-provider-routing.js";
 
@@ -281,5 +282,13 @@ describe("Azure AI Foundry routing through the host's Azure CLI sign-in", () => 
     expect(decisionProviderForConnection(connection(aiProviderRoutingSchema.parse(foundry)))).toBeNull();
     expect(decisionModelForConnection({ provider: "openai", method: "api_key" })).toBe("gpt-6-luna");
     expect(decisionModelForConnection({ provider: "openrouter", method: "api_key" })).toBe("typesafe/jev-1.13");
+  });
+
+  it("lets any Foundry connection run prompt injection checks, which use a Claude deployment", () => {
+    const connection = (routing: unknown) => ({ provider: "anthropic", method: "api_key", routing: routing as { kind: string } });
+    expect(promptInjectionProviderForConnection(connection(aiProviderRoutingSchema.parse(foundry)))).toBe("azure_foundry");
+    expect(promptInjectionProviderForConnection({ provider: "openrouter", method: "api_key" })).toBe("openrouter");
+    expect(promptInjectionProviderForConnection({ provider: "anthropic", method: "api_key" })).toBeNull();
+    expect(promptInjectionProviderForConnection({ ...connection(aiProviderRoutingSchema.parse(foundry)), method: "subscription" })).toBeNull();
   });
 });
