@@ -91,6 +91,7 @@ export const PROGRAMS = [
   "packages/paperclip-runner/tsconfig.surfaces.test.json",
   "packages/paperclip-runner/tsconfig.test.json",
   "packages/plugins/examples/plugin-orchestration-smoke-example/tsconfig.test.json",
+  "packages/plugins/plugin-connection-pool-router/tsconfig.test.json",
   "packages/plugins/plugin-workspace-diff/tsconfig.test.json",
   "packages/plugins/sdk/tsconfig.test.json",
   ...SANDBOX_PROVIDERS.map((directory) => `${directory}/tsconfig.test.json`),
@@ -186,6 +187,9 @@ export function selectTestPrograms(changedFiles, programs = PROGRAMS) {
     }
     if (program === "packages/plugins/plugin-workspace-diff/tsconfig.test.json") {
       return sdkOrSharedChanged || hasPrefix(changedFiles, ["packages/plugins/plugin-workspace-diff/"]);
+    }
+    if (program === "packages/plugins/plugin-connection-pool-router/tsconfig.test.json") {
+      return sdkOrSharedChanged || hasPrefix(changedFiles, ["packages/plugins/plugin-connection-pool-router/"]);
     }
     if (program === "packages/plugins/sdk/tsconfig.test.json") {
       return sdkOrSharedChanged;
