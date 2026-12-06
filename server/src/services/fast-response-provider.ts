@@ -20,7 +20,8 @@ import { priceCodexReceipt } from "./codex-pricing.js";
 import { priceAnthropicReceipt } from "./anthropic-pricing.js";
 import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
 import type { DecisionProviderReceipt } from "./decision-model-provider.js";
-import { getDefaultAzureCliTokenSource, type AzureCliTokenSource } from "./azure-cli-token.js";
+import type { AzureCliTokenSource } from "./azure-cli-token.js";
+import { foundryServerAuth, foundryTokenUnavailableReceipt } from "./foundry-server-auth.js";
 
 const SYSTEM = `Return only a brief, positive acknowledgement as plain text in the assigned assistant's voice and the user's language.
 One sentence, at most two, at most 320 characters.
@@ -197,30 +198,6 @@ export async function runFastResponseProvider(
 }
 
 /**
- * Foundry refused the token (401): drop it and send the request once more with
- * a new one from the host's Azure CLI, as the Foundry inference proxy does.
- */
-function renewingFoundryFetch(tokens: AzureCliTokenSource, tenantId: string | undefined, inner: typeof fetch): typeof fetch {
-  return async (url, init) => {
-    const response = await inner(url, init);
-    if (response.status !== 401) return response;
-    const headers = new Headers(init?.headers);
-    const refused = headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
-    tokens.forget(refused, tenantId);
-    let fresh: string;
-    try {
-      fresh = await tokens.getToken(tenantId);
-    } catch {
-      return response;
-    }
-    if (fresh === refused) return response;
-    await response.body?.cancel();
-    headers.set("authorization", `Bearer ${fresh}`);
-    return inner(url, { ...init, headers });
-  };
-}
-
-/**
  * One short text generation with a saved API connection: the connection's
  * routing, minimal reasoning, no tools or retries, SDK telemetry off, and a
  * receipt captured before output validation (so discarded output is still
@@ -247,25 +224,12 @@ export async function runTextGenerationProvider(
   const route = input.metadata.routing;
   let credential = input.credential, fetchImpl = options.fetch;
   if (route?.kind === "azure_foundry") {
-    const tokens = options.azureCliTokens ?? getDefaultAzureCliTokenSource();
     try {
-      credential = await tokens.getToken(route.tenantId);
+      ({ token: credential, fetch: fetchImpl } = await foundryServerAuth(route, { tokens: options.azureCliTokens, fetch: options.fetch }));
     } catch {
-      // Nothing reached Foundry, so nothing is charged; the receipt never carries what az printed.
-      return {
-        errorCode: "provider_auth_failed",
-        noProviderWork: true,
-        receipt: {
-          ...receipt,
-          inputTokens: 0,
-          outputTokens: 0,
-          costCents: "0.0000000",
-          costStatus: "estimated",
-          pricingProvenance: { source: "unknown", evidence: "The Paperclip host's Azure CLI could not issue a Foundry token" },
-        },
-      };
+      // The receipt never carries what az printed.
+      return { errorCode: "provider_auth_failed", noProviderWork: true, receipt: foundryTokenUnavailableReceipt() };
     }
-    fetchImpl = renewingFoundryFetch(tokens, route.tenantId, options.fetch ?? globalThis.fetch);
   }
   try {
     const native = fastResponseModel({ ...input, credential }, fetchImpl);
