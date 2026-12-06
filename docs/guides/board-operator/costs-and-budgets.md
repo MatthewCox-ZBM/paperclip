@@ -229,6 +229,8 @@ On the Costs page, the **Providers** tab shows the quota windows that a subscrip
 
 Connect a subscription account under AI connections to see its quota. Quota windows are separate from budgets. A budget does not read them.
 
+An Azure AI Foundry connection appears on the Anthropic card under **Quota**. Each deployment shows its tokens-per-minute and requests-per-minute limits as Foundry reported them on the latest agent request. A deployment that no agent has used yet shows **Not observed yet**. Paperclip forgets these readings when the server restarts, and shows them again after the next request.
+
 ## Viewing Costs
 
 ### Dashboard

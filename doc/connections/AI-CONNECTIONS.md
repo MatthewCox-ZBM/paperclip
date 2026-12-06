@@ -1041,7 +1041,27 @@ fast responses or decisions. Claude usage is recorded as metered API usage
 billed by `azure_foundry` on the legacy Claude lanes and the New Runner alike
 (`aiRoutingBiller`), so it is never priced at Anthropic's direct list prices; the
 recorded cost is the one Claude Code reports, not Azure's invoice. The signed-in identity needs the **Cognitive Services
-User** role on the resource. Plugin-runner Claude, which refuses all routing,
+User** role on the resource.
+
+Quota (2026-12-05): every Foundry response, a 429 included, reports the
+deployment's per-minute limits in `x-ratelimit-limit-tokens`,
+`x-ratelimit-remaining-tokens`, `x-ratelimit-renewalperiod-tokens`, the same
+three for requests, and the deployment in `x-ratelimit-key`. The proxy records
+the latest values per connection and deployment
+(`server/src/services/foundry-rate-limits.ts`); it makes no extra request and
+needs no Azure management access. The company quota endpoint returns each
+Foundry connection the viewer can see as an Anthropic quota account with source
+`azure-foundry-rate-limits` (`AZURE_FOUNDRY_QUOTA_SOURCE`), so the Anthropic card
+on **Costs → Providers** shows a tokens-per-minute and a requests-per-minute bar
+for each deployment, under the heading **Quota** and the time last observed. The
+reset time shown is the observation time plus the renewal period, because
+Foundry reported `x-ratelimit-reset-*` as `0`. A reading older than its renewal
+period shows only the limit; a deployment no agent has used yet shows **Not
+observed yet**; a disabled or unhealthy connection asks to reconnect or enable it.
+With a Foundry connection present, the Anthropic card no longer prompts for a
+subscription. Observations live in the server process only and are lost on
+restart until the next request. Regional subscription quota (Azure Resource
+Manager usages) and Azure Monitor metrics are not read. Plugin-runner Claude, which refuses all routing,
 other harnesses, and managed or workload identity in place of the Azure CLI are
 not part of this implementation.
 
