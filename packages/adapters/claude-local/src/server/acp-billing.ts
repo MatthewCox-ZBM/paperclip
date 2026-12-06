@@ -1,4 +1,5 @@
 import type { AdapterBillingType } from "@paperclipai/adapter-utils";
+import { aiRoutingBiller } from "@paperclipai/shared";
 import { parseObject } from "@paperclipai/adapter-utils/server-utils";
 
 export function resolveManagedApiKeyBilling(
@@ -9,7 +10,7 @@ export function resolveManagedApiKeyBilling(
   if (connection.method !== "api_key" || !provider) return null;
   return {
     provider,
-    biller: ({ bedrock: "aws_bedrock", azure_foundry: "azure_foundry" } as Record<string, string>)[String(parseObject(config.managedAiRouting).kind)] ?? provider,
+    biller: aiRoutingBiller(config.managedAiRouting) ?? provider,
     billingType: "metered_api",
     preferRequestedModel: true,
   };

@@ -180,6 +180,16 @@ export function aiRoutingModel(
   return model.startsWith(`${prefix}/`) ? model : `${prefix}/${model}`;
 }
 
+/**
+ * Who bills usage on a routed connection when that is not the provider: Amazon Bedrock and Azure AI Foundry bill for
+ * Claude served from their own endpoints. Other routes (gateways, local endpoints, OpenRouter) return undefined, so
+ * callers keep the biller they derive from the provider. Accepts the stored `managedAiRouting` value as it is.
+ */
+export function aiRoutingBiller(routing: unknown): "aws_bedrock" | "azure_foundry" | undefined {
+  const kind = routing && typeof routing === "object" ? (routing as { kind?: unknown }).kind : undefined;
+  return kind === "bedrock" ? "aws_bedrock" : kind === "azure_foundry" ? "azure_foundry" : undefined;
+}
+
 /** Catalog identity is derived from routing, including accounts saved before these rows existed. */
 export function aiConnectionCatalogSlug(provider: string, routing?: Pick<AiProviderRouting, "kind" | "protocol">): string {
   if (routing?.kind === "gateway") {

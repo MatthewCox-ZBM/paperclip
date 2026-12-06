@@ -4,6 +4,7 @@ import {
   aiProviderRoutingSchema,
   aiProviderSetupPreset,
   aiRoutingBaseUrl,
+  aiRoutingBiller,
   aiRoutingHarness,
   aiRoutingModel,
   aiRoutingStoresCredential,
@@ -240,6 +241,14 @@ describe("Azure AI Foundry routing through the host's Azure CLI sign-in", () => 
     }
     expect(aiConnectionCatalogSlug("anthropic", route)).toBe("azure-foundry");
     expect(aiProviderSetupPreset("azure-foundry")).toEqual({ provider: "azure_foundry", protocol: "messages", label: "Azure AI Foundry" });
+  });
+
+  it("bills Foundry and Bedrock routes to their cloud and leaves every other route to the provider", () => {
+    expect(aiRoutingBiller(aiProviderRoutingSchema.parse(foundry))).toBe("azure_foundry");
+    expect(aiRoutingBiller({ kind: "bedrock", region: "eu-central-1" })).toBe("aws_bedrock");
+    for (const other of [{ kind: "gateway" }, { kind: "local" }, { kind: "openrouter" }, {}, null, undefined, "azure_foundry"]) {
+      expect(aiRoutingBiller(other)).toBeUndefined();
+    }
   });
 
   it("projects Claude onto Paperclip's Foundry proxy with only the proxy token, never the resource URL", () => {

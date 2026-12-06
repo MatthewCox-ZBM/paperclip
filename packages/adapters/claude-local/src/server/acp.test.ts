@@ -1919,6 +1919,17 @@ describe("resolveClaudeAcpBillingIdentity", () => {
       ).toEqual({ provider: "anthropic", biller: "aws_bedrock", billingType: "metered_api", preferRequestedModel: true });
     });
 
+    it("bills an Azure AI Foundry connection to azure_foundry as metered usage", () => {
+      expect(
+        resolveClaudeAcpBillingIdentity({
+          config: {
+            managedAiConnection: attribution({ provider: "anthropic", method: "api_key" }),
+            managedAiRouting: { kind: "azure_foundry", protocol: "messages", auth: "azure_cli", baseUrl: "https://my-res.services.ai.azure.com" },
+          },
+        }),
+      ).toEqual({ provider: "anthropic", biller: "azure_foundry", billingType: "metered_api", preferRequestedModel: true });
+    });
+
     it("leaves a subscription connection with the labels it always got", () => {
       delete process.env.ANTHROPIC_API_KEY;
       delete process.env.CLAUDE_CODE_USE_BEDROCK;

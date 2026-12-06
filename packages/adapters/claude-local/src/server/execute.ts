@@ -1,3 +1,4 @@
+import { aiRoutingBiller } from "@paperclipai/shared";
 import { isOpenRouterUrl, openRouterClaudeHeaders } from "@paperclipai/shared/openrouter-attribution";
 import { applyObservabilityEnvironment } from "@paperclipai/adapter-utils/agent-observability";
 import { createProviderStoppedBoundary } from "@paperclipai/adapter-utils/provider-stopped-boundary";
@@ -510,10 +511,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   );
   const modelEnv = executionTargetIsRemote ? env : effectiveEnv;
   const model = resolveClaudeModel(config.model, modelEnv);
-  // Azure AI Foundry runs are metered by Azure through Paperclip's Foundry proxy; their env alone reads as a subscription.
-  const foundryRouted = parseObject(config.managedAiRouting).kind === "azure_foundry";
-  const billingType = foundryRouted ? "metered_api" : resolveClaudeBillingType(effectiveEnv);
-  const claudeBiller = foundryRouted ? "azure_foundry" : isBedrockAuth(effectiveEnv) ? "aws_bedrock" : "anthropic";
+  // A managed Bedrock or Azure AI Foundry route bills through that cloud; a Foundry run's env alone reads as a
+  // subscription, since Paperclip's Foundry proxy holds the credential.
+  const routedBiller = aiRoutingBiller(config.managedAiRouting);
+  const billingType = routedBiller ? "metered_api" : resolveClaudeBillingType(effectiveEnv);
+  const claudeBiller = routedBiller ?? (isBedrockAuth(effectiveEnv) ? "aws_bedrock" : "anthropic");
   const claudeSkillEntries = await readPaperclipRuntimeSkillEntries(config, __moduleDir);
   const desiredSkillNames = new Set(resolveClaudeDesiredSkillNames(config, claudeSkillEntries));
   // Keep per-run working-copy paths out of the content-addressed system prompt.
