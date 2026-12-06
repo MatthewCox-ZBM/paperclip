@@ -9,6 +9,8 @@ import {
   aiRoutingModel,
   aiRoutingStoresCredential,
   createAiConnectionSchema,
+  decisionModelForConnection,
+  decisionProviderForConnection,
   isAiConnectionCompatible,
 } from "@paperclipai/shared";
 import { managedProviderRouting } from "../services/ai-provider-routing.js";
@@ -265,5 +267,19 @@ describe("Azure AI Foundry routing through the host's Azure CLI sign-in", () => 
     expect(JSON.stringify(projected)).not.toContain("services.ai.azure.com");
     expect(() => managedProviderRouting(route, "claude_local", "token", "claude-haiku-5-5")).toThrow(/Foundry proxy/);
     expect(() => managedProviderRouting(route, "codex_local", "token", "claude-haiku-5-5", { baseUrl: "http://127.0.0.1:3100/x" })).toThrow(/Foundry proxy/);
+  });
+
+  it("names a decision deployment only on Foundry, apart from the Claude deployments, and uses it for decisions", () => {
+    const withDecisions = aiProviderRoutingSchema.parse({ ...foundry, decisionDeployment: "decision-model-1" });
+    expect(withDecisions.decisionDeployment).toBe("decision-model-1");
+    expect(aiProviderRoutingSchema.safeParse({ ...foundry, decisionDeployment: "claude-haiku-5-5" }).success).toBe(false);
+    expect(aiProviderRoutingSchema.safeParse({ kind: "gateway", protocol: "messages", baseUrl: "https://gw.example", decisionDeployment: "decision-model-1" }).success).toBe(false);
+
+    const connection = (routing: unknown) => ({ provider: "anthropic", method: "api_key", routing: routing as { kind: string } });
+    expect(decisionProviderForConnection(connection(withDecisions))).toBe("azure_foundry");
+    expect(decisionModelForConnection(connection(withDecisions))).toBe("decision-model-1");
+    expect(decisionProviderForConnection(connection(aiProviderRoutingSchema.parse(foundry)))).toBeNull();
+    expect(decisionModelForConnection({ provider: "openai", method: "api_key" })).toBe("gpt-6-luna");
+    expect(decisionModelForConnection({ provider: "openrouter", method: "api_key" })).toBe("typesafe/jev-1.13");
   });
 });

@@ -2,7 +2,10 @@ import { OPENROUTER_ATTRIBUTION_HEADERS } from "@paperclipai/shared/openrouter-a
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { experimental_decide as decide, type Experimental_DecisionModel } from "ai";
-import { centsToUnits, unitsToCents, type DecisionAnswer, type DecisionProvider, type DecisionRequest } from "@paperclipai/shared";
+import { centsToUnits, unitsToCents, type AiProviderRouting, type DecisionAnswer, type DecisionProvider, type DecisionRequest } from "@paperclipai/shared";
+import type { AzureCliTokenSource } from "./azure-cli-token.js";
+import { foundryDecisionModel } from "./foundry-decision-model.js";
+import { foundryServerAuth, foundryTokenUnavailableReceipt } from "./foundry-server-auth.js";
 
 export interface DecisionProviderReceipt {
   inputTokens: number | null; outputTokens: number | null; providerRequestId: string | null;
@@ -38,12 +41,26 @@ export function decisionReceipt(provider: DecisionProvider, result: unknown): De
     return { ...base, costCents: unitsToCents(centsToUnits("10") * BigInt(inputTokens) / 1_000_000n), costStatus: "estimated",
       pricingProvenance: { source: "rate_card", version: "openai-decisions-2026-10-07", inputCentsPerMillion: "10.0000000" } };
   }
+  // Azure AI Foundry reports no cost and Paperclip has no Azure price list.
   return { ...base, costCents: null, costStatus: "unpriced", pricingProvenance: { source: "unknown" } };
 }
 export async function runDecisionProvider(input: {
   provider: DecisionProvider; model: string; apiKey: string; request: DecisionRequest; signal: AbortSignal;
-}, options: { fetch?: typeof fetch } = {}): Promise<DecisionProviderOutcome> {
-  const native = input.provider === "openai"
+  /** The connection's routing: for Azure AI Foundry, the resource and the tenant the host's Azure CLI signs in to. */
+  routing?: AiProviderRouting;
+}, options: { fetch?: typeof fetch; azureCliTokens?: AzureCliTokenSource } = {}): Promise<DecisionProviderOutcome> {
+  let native;
+  if (input.provider === "azure_foundry") {
+    if (input.routing?.kind !== "azure_foundry" || !input.routing.baseUrl) throw new Error("Azure AI Foundry decisions need the connection's Foundry routing");
+    let auth;
+    try {
+      auth = await foundryServerAuth(input.routing, { tokens: options.azureCliTokens, fetch: options.fetch });
+    } catch {
+      // The receipt never carries what az printed.
+      return { errorCode: "provider_auth_failed", noProviderWork: true, receipt: foundryTokenUnavailableReceipt() };
+    }
+    native = foundryDecisionModel(input.model, { resourceUrl: input.routing.baseUrl, token: auth.token, fetch: auth.fetch });
+  } else native = input.provider === "openai"
     ? createOpenAI({ apiKey: input.apiKey, fetch: options.fetch }).decisionModel(input.model)
     : createOpenRouter({ apiKey: input.apiKey, fetch: options.fetch, headers: OPENROUTER_ATTRIBUTION_HEADERS }).evaluationModel(input.model);
   let receipt = decisionReceipt(input.provider, null);
@@ -61,8 +78,9 @@ export async function runDecisionProvider(input: {
       telemetry: { isEnabled: false, recordInputs: false, recordOutputs: false } });
     const metadata = record(result.providerMetadata);
     const answers = Object.fromEntries(Object.entries(result.answers).map(([id, answer]) => {
+      // OpenAI reports confidences by question; OpenRouter and Foundry per answer under their own key.
       const confidence = input.provider === "openai" ? record(record(metadata.openai).confidence)[id]
-        : record(record(record(metadata.openrouter).answers)[id]).confidence;
+        : record(record(record(metadata[input.provider]).answers)[id]).confidence;
       return [id, { ...answer, ...(typeof confidence === "number" && confidence >= 0 && confidence <= 1 ? { confidence } : {}) }];
     }));
     return { answers, receipt };

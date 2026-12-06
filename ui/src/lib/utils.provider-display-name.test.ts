@@ -16,6 +16,7 @@ describe("providerDisplayName", () => {
     ["anthropic", "Anthropic"],
     ["azure_foundry", "Azure AI Foundry"],
     ["azure-foundry", "Azure AI Foundry"],
+    ["microsoft", "Microsoft"],
     ["custom-provider", "custom-provider"],
     ["", ""],
   ])("preserves the display name for %s", (provider, name) => {

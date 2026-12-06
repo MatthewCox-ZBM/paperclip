@@ -138,6 +138,7 @@ export function AiProviderSetup({
     reconnect?.routing?.region ?? "us-east-1",
   );
   const [tenantId, setTenantId] = useState(reconnect?.routing?.tenantId ?? "");
+  const [decisionDeployment, setDecisionDeployment] = useState(reconnect?.routing?.decisionDeployment ?? "");
   const [models, setModels] = useState(
     reconnect?.routing?.models.map((m) => m.id).join(", ") ?? "",
   );
@@ -209,7 +210,11 @@ export function AiProviderSetup({
             : provider === "gateway" || provider === "local"
               ? { baseUrl }
               : foundry
-                ? { baseUrl: baseUrl.trim(), ...(tenantId.trim() ? { tenantId: tenantId.trim() } : {}) }
+                ? {
+                    baseUrl: baseUrl.trim(),
+                    ...(tenantId.trim() ? { tenantId: tenantId.trim() } : {}),
+                    ...(decisionDeployment.trim() ? { decisionDeployment: decisionDeployment.trim() } : {}),
+                  }
                 : {}),
           models: models
             .split(",")
@@ -384,6 +389,20 @@ export function AiProviderSetup({
                   disabled={Boolean(reconnect)}
                 />
                 <span className="block">Only needed when the Azure CLI on this host is signed in to several tenants.</span>
+              </label>
+              <label className="block space-y-2 text-xs text-muted-foreground">
+                Decision deployment (optional)
+                <Input
+                  aria-label="Decision deployment"
+                  placeholder="Deployment name"
+                  value={decisionDeployment}
+                  onChange={(e) => setDecisionDeployment(e.target.value)}
+                  disabled={Boolean(reconnect)}
+                />
+                <span className="block">
+                  A decision model deployed on this resource, such as Microsoft-Decision-1. With one, this connection can
+                  answer Paperclip decisions.
+                </span>
               </label>
               <p className="text-xs text-muted-foreground">
                 Paperclip authenticates to Foundry with the Azure CLI sign-in of the account that runs this Paperclip

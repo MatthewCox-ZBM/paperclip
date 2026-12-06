@@ -61,6 +61,7 @@ describe("AiProviderSetup for Azure AI Foundry", () => {
 
     type(container, "Foundry resource endpoint", "https://my-res.services.ai.azure.com");
     type(container, "Entra tenant", "contoso.onmicrosoft.com");
+    type(container, "Decision deployment", "decision-model-1");
     expect(submit.disabled).toBe(true);
     type(container, "Deployment names", "claude-sonnet-5-5, claude-haiku-5-5");
     expect(submit.disabled).toBe(false);
@@ -79,6 +80,7 @@ describe("AiProviderSetup for Azure AI Foundry", () => {
         auth: "azure_cli",
         baseUrl: "https://my-res.services.ai.azure.com",
         tenantId: "contoso.onmicrosoft.com",
+        decisionDeployment: "decision-model-1",
         models: [{ id: "claude-sonnet-5-5" }, { id: "claude-haiku-5-5" }],
       },
     });

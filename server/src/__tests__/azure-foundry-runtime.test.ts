@@ -9,9 +9,12 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { agents, companies, companyMemberships, costEvents, createDb, environments, toolConnections } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "@paperclipai/db/test-embedded-postgres";
+import { DECISION_TEST_REQUEST } from "@paperclipai/shared";
 import { foundryInferenceProxyRoutes } from "../routes/foundry-inference.js";
 import { prepareManagedAiRuntime } from "../services/ai-connection-runtime.js";
 import { aiConnectionService } from "../services/ai-connections.js";
+import { runDecisionProvider } from "../services/decision-model-provider.js";
+import { decisionModelService, settingsDecisionTest, type DecisionContext } from "../services/decision-models.js";
 import { runFastResponseProvider } from "../services/fast-response-provider.js";
 import { fastResponseService } from "../services/fast-responses.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
@@ -200,4 +203,59 @@ it("answers fast responses through a Foundry connection with the server's Azure 
     usageKind: "fast_response", provider: "azure-foundry", biller: "azure-foundry", model: "claude-haiku-5-5",
     billingType: "metered_api", inputTokens: 120, outputTokens: 12, costStatus: "unpriced",
   });
+}, 60_000);
+
+const checksFixture = async (issuePrefix: string) => {
+  const companyId = randomUUID();
+  await db.insert(companies).values({ id: companyId, name: `Foundry ${issuePrefix}`, issuePrefix });
+  await db.insert(companyMemberships).values({ companyId, principalId: owner, principalType: "user", status: "active", membershipRole: "owner" });
+  const connections = aiConnectionService(db);
+  const claudeOnly = await connections.save(companyId, owner, {
+    provider: "anthropic", method: "api_key", name: "Claude only", ownership: "shared", allAgents: true, agentIds: [], routing,
+  }, "");
+  const withDecisions = await connections.save(companyId, owner, {
+    provider: "anthropic", method: "api_key", name: "With decisions", ownership: "shared", allAgents: true, agentIds: [],
+    routing: { ...routing, decisionDeployment: "decision-model-1" },
+  }, "");
+  return { companyId, claudeOnly, withDecisions };
+};
+const foundryJson = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+const foundryTokens = { getToken: async () => "entra-token", forget: () => undefined };
+const sentTo = (sent: Array<{ url: string; authorization: string | null }>) => (url: string | URL | Request, init?: RequestInit) =>
+  sent.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization") });
+
+it("answers decisions with a Foundry connection's decision deployment, billed to Azure", async () => {
+  const { companyId: decisionsCompanyId, withDecisions } = await checksFixture("FDD");
+  const sent: Array<{ url: string; authorization: string | null }> = [];
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    sentTo(sent)(url, init);
+    return foundryJson({
+      model: "microsoft-decision-1", usage: { input_tokens: 99, output_tokens: 3 },
+      answers: {
+        billing: { type: "noul", noul: 0.99 },
+        team: { type: "choice", choice: "billing", confidence: 0.99, probabilities: { billing: 0.99, technical: 0.01 } },
+        severity: { type: "score", score: 0.01, confidence: 0.99, probabilities: { 0: 0.99, 1: 0.01, 2: 0 } },
+      },
+    });
+  }) as typeof fetch;
+
+  // Only a Foundry connection naming a decision deployment is offered.
+  const decisions = decisionModelService(db, {
+    provider: (input, options) => runDecisionProvider(input, { ...options, fetch: fetchImpl, azureCliTokens: foundryTokens }),
+  });
+  expect((await decisions.choices(decisionsCompanyId, owner)).map(choice => [choice.id, choice.decisionModel]))
+    .toEqual([[withDecisions.connectionId, "decision-model-1"]]);
+  await decisions.configure(decisionsCompanyId, owner, { enabled: true, connectionId: withDecisions.connectionId, grantId: withDecisions.grantId });
+  const context: DecisionContext = { companyId: decisionsCompanyId, feature: settingsDecisionTest, actor: {
+    type: "board", userId: owner, source: "session", companyIds: [decisionsCompanyId],
+    memberships: [{ companyId: decisionsCompanyId, membershipRole: "owner", status: "active" }],
+  } as DecisionContext["actor"] };
+  expect(await decisions.decide(context, DECISION_TEST_REQUEST)).toMatchObject({
+    status: "succeeded", answers: { billing: { type: "boolean", probability: 0.99 }, team: { choice: "billing" } },
+  });
+
+  expect(sent).toEqual([{ url: "https://my-res.services.ai.azure.com/providers/microsoft/v1/systemone", authorization: "Bearer entra-token" }]);
+  const events = await db.select().from(costEvents).where(eq(costEvents.companyId, decisionsCompanyId));
+  expect(events.map(event => [event.usageKind, event.provider, event.biller, event.model, event.costStatus]))
+    .toEqual([["decision", "microsoft", "azure_foundry", "decision-model-1", "unpriced"]]);
 }, 60_000);

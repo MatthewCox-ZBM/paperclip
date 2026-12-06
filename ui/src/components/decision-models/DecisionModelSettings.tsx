@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { DECISION_MODELS, type DecisionConnectionChoice, type DecisionModelSettings, type DecisionProvider, type DecisionResult, type UpdateDecisionModel } from "@paperclipai/shared";
+import { Cloud } from "lucide-react";
+import { DECISION_MODELS, type DecisionConnectionChoice, type DecisionModelSettings, type DecisionResult, type FixedDecisionProvider, type UpdateDecisionModel } from "@paperclipai/shared";
 import { Link } from "@/lib/router";
 import { decisionModelsApi } from "@/api/decision-models";
 import { describeError } from "@/api/errors";
@@ -16,7 +17,7 @@ const failureMessages: Record<string, string> = {
   not_configured: "Choose and save a connection first.", disabled: "Enable and save decisions before running a test.",
   connection_unavailable: "The connection is unavailable. Reconnect it and try again.",
   access_denied: "This connection is not shared with you. Review its permissions.",
-  incompatible_connection: "Choose a supported OpenAI or OpenRouter API connection.",
+  incompatible_connection: "Choose a supported OpenAI or OpenRouter API connection, or an Azure AI Foundry connection with a decision deployment.",
   budget_blocked: "The company or task budget prevents this request. Review Costs and Budgets.",
   provider_auth_failed: "The provider rejected the connection. Reconnect it and try again.",
   provider_rate_limited: "The provider is rate limited. Try again later.",
@@ -52,10 +53,11 @@ export function DecisionModelSettingsView({ settings, choices, saving, testing, 
     <ConnectionChoiceList selectedId={draft.grantId ?? undefined} disabled={saving || testing}
       choices={choices.map(row => ({ id: row.grantId, name: row.name,
         description: `${row.decisionModel} · ${row.status === "connected" ? "Connected" : "Needs attention"}`,
-        icon: <AppLogo name={row.provider === "openai" ? "OpenAI" : "OpenRouter"} brandKey={row.provider} size={24} />,
+        icon: row.routing?.kind === "azure_foundry" ? <Cloud className="size-6" aria-label="Azure AI Foundry" />
+          : <AppLogo name={row.provider === "openai" ? "OpenAI" : "OpenRouter"} brandKey={row.provider} size={24} />,
       }))}
       onSelect={grantId => { const row = choices.find(choice => choice.grantId === grantId)!; setDraft(value => ({ ...value, connectionId: row.id, grantId, enabled: value.connectionId ? value.enabled : true })); }} />
-    {choices.length === 0 && <p className="text-sm text-muted-foreground">Add a shared OpenAI or OpenRouter API connection to get started.</p>}
+    {choices.length === 0 && <p className="text-sm text-muted-foreground">Add a shared OpenAI or OpenRouter API connection, or name a decision deployment on a shared Azure AI Foundry connection, to get started.</p>}
     {draft.connectionId && !selected && <p role="status" className="text-sm text-muted-foreground">The saved connection is unavailable to you. Disable decisions or choose another connection.</p>}
     <div className="flex flex-wrap items-center gap-3">
       <Button variant="outline" size="sm" onClick={onAdd} disabled={saving || testing}>Add connection</Button>
@@ -94,7 +96,8 @@ export function DecisionModelSettingsSection({ companyId }: { companyId: string 
   const query = useQuery({ queryKey: key, queryFn: () => decisionModelsApi.settings(companyId) });
   const view = useQueryView(query);
   const [adding, setAdding] = useState(false);
-  const [provider, setProvider] = useState<DecisionProvider | null>(null);
+  // Adding a connection here covers the providers whose decision model is fixed; Foundry connections are added under Connectors.
+  const [provider, setProvider] = useState<FixedDecisionProvider | null>(null);
   const [newlyConnectedId, setNewlyConnectedId] = useState<string | null>(null);
   const settingsRevision = JSON.stringify(query.data?.settings ?? { companyId });
   const test = useMutation({ mutationFn: (_revision: string) => decisionModelsApi.test(companyId), onSettled: () => { void client.invalidateQueries({ queryKey: ["decision-history", companyId] }); void client.invalidateQueries({ predicate: q => String(q.queryKey[0]).includes("cost") }); } });
@@ -123,10 +126,10 @@ export function DecisionModelSettingsSection({ companyId }: { companyId: string 
             const refreshed = await query.refetch();
             if ("connectionId" in result && result.connectionId && refreshed.data?.choices.some(row => row.id === result.connectionId)) setNewlyConnectedId(result.connectionId);
             setAdding(false);
-          }} /> : <ConnectionChoiceList choices={(Object.keys(DECISION_MODELS) as DecisionProvider[]).map(id => ({ id,
+          }} /> : <ConnectionChoiceList choices={(Object.keys(DECISION_MODELS) as FixedDecisionProvider[]).map(id => ({ id,
             name: id === "openai" ? "OpenAI" : "OpenRouter", description: DECISION_MODELS[id].name,
             icon: <AppLogo name={id === "openai" ? "OpenAI" : "OpenRouter"} brandKey={id} size={24} />,
-          }))} onSelect={id => setProvider(id as DecisionProvider)} />}
+          }))} onSelect={id => setProvider(id as FixedDecisionProvider)} />}
       </DialogContent>
     </Dialog>
   </>;

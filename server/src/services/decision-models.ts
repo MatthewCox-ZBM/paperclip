@@ -6,7 +6,7 @@ import {
   decisionInvocations, heartbeatRuns, issues, projects, companySecrets, type Db,
 } from "@paperclipai/db";
 import {
-  DECISION_MODELS, decisionProviderForConnection, decisionRequestSchema, updateDecisionModelSchema,
+  aiRoutingStoresCredential, decisionModelForConnection, decisionRequestSchema, updateDecisionModelSchema,
   centsToUnits, unitsToCents, type DecisionAvailability, type DecisionConnectionChoice, type DecisionHistoryEntry,
   type DecisionModelSettings, type DecisionProvider, type DecisionRequest, type DecisionResult, type DecisionUnavailableReason, type UpdateDecisionModel,
 } from "@paperclipai/shared";
@@ -65,8 +65,8 @@ export function decisionModelService(db: Db, options: { provider?: typeof runDec
     const connections = aiConnectionService(db);
     if (!(await connections.membership(companyId, userId))) throw forbidden();
     return (await connections.list(companyId, userId)).flatMap(row => {
-      const provider = decisionProviderForConnection(row);
-      return provider && row.ownership === "shared" ? [{ ...row, decisionModel: DECISION_MODELS[provider].id }] : [];
+      const model = decisionModelForConnection(row);
+      return model && row.ownership === "shared" ? [{ ...row, decisionModel: model }] : [];
     });
   }
   async function configure(companyId: string, userId: string, input: UpdateDecisionModel) {
@@ -78,7 +78,8 @@ export function decisionModelService(db: Db, options: { provider?: typeof runDec
       const row = !disabling && data.connectionId && data.grantId ? await aiConnectionService(tx).selectDecision({ companyId,
         userId, connectionId: data.connectionId, grantId: data.grantId }) : null;
       const provider = (disabling ? previous?.provider : row?.provider) as DecisionProvider | null | undefined;
-      const values = { ...data, allowBackground: data.allowBackground ?? previous?.allowBackground ?? true, companyId, provider: provider ?? null, model: provider ? DECISION_MODELS[provider].id : null, updatedAt: new Date() };
+      const model = disabling ? previous?.model : row?.model;
+      const values = { ...data, allowBackground: data.allowBackground ?? previous?.allowBackground ?? true, companyId, provider: provider ?? null, model: model ?? null, updatedAt: new Date() };
       await tx.insert(companyDecisionModels).values(values).onConflictDoUpdate({ target: companyDecisionModels.companyId, set: values });
       await logActivity(tx, { companyId, actorType: "user", actorId: userId, action: "decision_model.configured", entityType: "company", entityId: companyId,
         details: { ...data, provider: values.provider, model: values.model } }, publications);
@@ -133,7 +134,8 @@ export function decisionModelService(db: Db, options: { provider?: typeof runDec
     }
     const connection = await aiConnectionService(executor).selectDecision({ companyId: context.companyId,
       connectionId: config.connectionId, grantId: config.grantId, userId, agentId, sponsoredBackground: actor.type === "system" });
-    if (connection.provider !== config.provider || config.model !== DECISION_MODELS[connection.provider].id) throw new DecisionUnavailable("incompatible_connection");
+    // A Foundry connection's decision deployment can change; the saved model must still be the one it names.
+    if (connection.provider !== config.provider || config.model !== connection.model) throw new DecisionUnavailable("incompatible_connection");
     return { config, connection, userId, agentId, runId, identityContextId, issueId, projectId, admissionAgent,
       actorType: actor.type === "board" ? "user" as const : actor.type === "agent" ? "agent" as const : "system" as const,
       actorId: actor.type === "system" ? "paperclip-decisions" : agentId ?? userId! };
@@ -203,7 +205,8 @@ export function decisionModelService(db: Db, options: { provider?: typeof runDec
         usageKind: "decision", responsibleUserId: invocation.responsibleUserId, ...links,
         // Run attribution lives on the invocation. Run receipt reconciliation must not ingest this independent charge.
         heartbeatRunId: null, idempotencyKey: `decision:${invocation.id}`,
-        provider: invocation.provider === "openrouter" ? "typesafe" : "openai", biller: invocation.provider,
+        // The model's maker is the provider; the connection's provider bills (Azure for Foundry's Microsoft decision models).
+        provider: invocation.provider === "openrouter" ? "typesafe" : invocation.provider === "azure_foundry" ? "microsoft" : "openai", biller: invocation.provider,
         billingType: "metered_api", costStatus: receipt.costStatus, model: invocation.model,
         inputTokens: receipt.inputTokens ?? 0, outputTokens: receipt.outputTokens ?? 0, costCents: receipt.costCents ?? "0",
         providerRequestId: receipt.providerRequestId, pricingProvenance: receipt.pricingProvenance, occurredAt: invocation.startedAt,
@@ -225,10 +228,12 @@ export function decisionModelService(db: Db, options: { provider?: typeof runDec
     let selected: Awaited<ReturnType<typeof resolve>>;
     try { selected = await resolve(context); }
     catch (error) { const reason = unavailableReason(error); if (reason) return { status: "unavailable", reason }; throw error; }
+    // An Azure AI Foundry connection keeps no secret: the host's Azure CLI sign-in authenticates it.
+    const storesCredential = aiRoutingStoresCredential(selected.connection.routing);
     const secretId = selected.connection.grant.credentialSecretRefs.find(ref => ref.configPath === "ai.credential")?.secretId;
-    const [credentialSnapshot] = secretId ? await db.select({ id: companySecrets.id, status: companySecrets.status, version: companySecrets.latestVersion })
+    const [credentialSnapshot] = storesCredential && secretId ? await db.select({ id: companySecrets.id, status: companySecrets.status, version: companySecrets.latestVersion })
       .from(companySecrets).where(and(eq(companySecrets.companyId, context.companyId), eq(companySecrets.id, secretId))) : [];
-    if (!credentialSnapshot || credentialSnapshot.status !== "active") return { status: "unavailable", reason: "connection_unavailable" };
+    if (storesCredential && (!credentialSnapshot || credentialSnapshot.status !== "active")) return { status: "unavailable", reason: "connection_unavailable" };
     let credential: string;
     try { credential = await aiConnectionService(db).credential(selected.connection, 0, { responsibleUserId: selected.userId,
       actorType: selected.actorType, actorId: selected.actorId, issueId: selected.issueId, heartbeatRunId: selected.runId }); }
@@ -253,17 +258,19 @@ export function decisionModelService(db: Db, options: { provider?: typeof runDec
         || current.config.connectionId !== selected.config.connectionId || current.config.grantId !== selected.config.grantId
         || current.config.model !== selected.config.model || current.config.provider !== selected.config.provider
         || current.projectId !== selected.projectId
-        || current.connection.grant.credentialSecretRefs.find(ref => ref.configPath === "ai.credential")?.secretId !== credentialSnapshot.id
+        || current.connection.grant.credentialSecretRefs.find(ref => ref.configPath === "ai.credential")?.secretId !== credentialSnapshot?.id
         || current.userId !== selected.userId || current.identityContextId !== selected.identityContextId
         || current.connection.grant.updatedAt.getTime() !== selected.connection.grant.updatedAt.getTime()
         || current.connection.connection.updatedAt.getTime() !== selected.connection.connection.updatedAt.getTime())
         return { reason: "connection_unavailable" as const };
       // Secret changes do not update the connection revision. Serialize against
       // rotation/revocation through this invocation's admission.
-      const [currentSecret] = await tx.select({ status: companySecrets.status, version: companySecrets.latestVersion }).from(companySecrets)
-        .where(and(eq(companySecrets.companyId, context.companyId), eq(companySecrets.id, credentialSnapshot.id))).for("share");
-      if (!currentSecret || currentSecret.status !== "active" || currentSecret.version !== credentialSnapshot.version)
-        return { reason: "connection_unavailable" as const };
+      if (credentialSnapshot) {
+        const [currentSecret] = await tx.select({ status: companySecrets.status, version: companySecrets.latestVersion }).from(companySecrets)
+          .where(and(eq(companySecrets.companyId, context.companyId), eq(companySecrets.id, credentialSnapshot.id))).for("share");
+        if (!currentSecret || currentSecret.status !== "active" || currentSecret.version !== credentialSnapshot.version)
+          return { reason: "connection_unavailable" as const };
+      }
       const budgets = budgetServiceInTransaction(tx, publications);
       const { block, policies, observations } = await budgets.evaluateAdmission(context.companyId, current.agentId, { projectId: current.projectId });
       const agent = current.admissionAgent;
@@ -290,7 +297,7 @@ export function decisionModelService(db: Db, options: { provider?: typeof runDec
     const invocation = admission.invocation!;
     let outcome: DecisionProviderOutcome;
     try { outcome = await providerCall({ provider: selected.connection.provider, model: invocation.model, apiKey: credential,
-      request: parsed.data, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) }); }
+      routing: selected.connection.routing, request: parsed.data, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) }); }
     catch { outcome = { errorCode: "provider_failed", receipt: decisionReceipt(selected.connection.provider, null) }; }
     await settle(invocation, outcome);
     const { inputTokens, outputTokens, costCents, costStatus } = outcome.receipt;

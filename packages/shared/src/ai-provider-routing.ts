@@ -21,6 +21,8 @@ export const aiProviderRoutingSchema = z
       .trim()
       .regex(/^[0-9A-Za-z.-]{1,256}$/)
       .optional(),
+    /** Azure AI Foundry only: the decision deployment (such as Microsoft-Decision-1) that answers Paperclip decisions. */
+    decisionDeployment: z.string().trim().min(1).max(256).optional(),
     models: z
       .array(
         z
@@ -46,8 +48,11 @@ export const aiProviderRoutingSchema = z
         );
       if (route.models.length === 0)
         invalid("List at least one Foundry deployment.");
-    } else if (route.auth === "azure_cli" || route.tenantId) {
-      invalid("The Azure CLI sign-in and tenant apply only to Azure AI Foundry.");
+      // Agents choose among the models; a decision deployment cannot answer a Claude request.
+      if (route.decisionDeployment && route.models.some((model) => model.id === route.decisionDeployment))
+        invalid("List the decision deployment apart from the Claude deployments.");
+    } else if (route.auth === "azure_cli" || route.tenantId || route.decisionDeployment) {
+      invalid("The Azure CLI sign-in, tenant, and decision deployment apply only to Azure AI Foundry.");
     }
     if (route.kind === "bedrock") {
       if (
@@ -113,7 +118,7 @@ function isFoundryResourceUrl(value: string | undefined): boolean {
 /**
  * Whether the connection keeps a credential in the vault. A local endpoint
  * without authentication has none, and an Azure AI Foundry connection uses the
- * Paperclip host's Azure CLI sign-in, which never leaves Paperclip's Foundry proxy.
+ * Paperclip host's Azure CLI sign-in, which never leaves the Paperclip server.
  */
 export function aiRoutingStoresCredential(route: Pick<AiProviderRouting, "auth"> | undefined): boolean {
   return route?.auth !== "none" && route?.auth !== "azure_cli";

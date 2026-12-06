@@ -1,11 +1,13 @@
 import { z } from "zod";
 import type { AiManagedConnectionSummary } from "./ai-connections.js";
 
+/** Providers whose decision model is fixed. An Azure AI Foundry connection names its own decision deployment. */
 export const DECISION_MODELS = {
   openai: { id: "gpt-6-luna", name: "GPT-6 Luna" },
   openrouter: { id: "typesafe/jev-1.13", name: "Jev 1.13" },
 } as const;
-export type DecisionProvider = keyof typeof DECISION_MODELS;
+export type FixedDecisionProvider = keyof typeof DECISION_MODELS;
+export type DecisionProvider = FixedDecisionProvider | "azure_foundry";
 export const updateDecisionModelSchema = z.object({
   enabled: z.boolean(),
   connectionId: z.string().uuid().nullable(),
@@ -64,10 +66,23 @@ export const DECISION_TEST_REQUEST: DecisionRequest = {
   },
 };
 
-/** Native endpoints only; OpenRouter's official routing metadata is compatible. */
-export function decisionProviderForConnection(metadata: { provider: string; method: string; routing?: { kind: string; baseUrl?: string } }): DecisionProvider | null {
+type DecisionConnectionMetadata = { provider: string; method: string; routing?: { kind: string; baseUrl?: string; decisionDeployment?: string } };
+
+/**
+ * Native endpoints only; OpenRouter's official routing metadata is compatible. An Azure AI Foundry connection answers
+ * decisions once it names a decision deployment, through the host's Azure CLI sign-in.
+ */
+export function decisionProviderForConnection(metadata: DecisionConnectionMetadata): DecisionProvider | null {
   if (metadata.method !== "api_key") return null;
+  if (metadata.routing?.kind === "azure_foundry") return metadata.routing.decisionDeployment ? "azure_foundry" : null;
   if (metadata.provider === "openai" && !metadata.routing) return "openai";
   if (metadata.provider === "openrouter" && (!metadata.routing || (metadata.routing.kind === "openrouter" && !metadata.routing.baseUrl))) return "openrouter";
   return null;
+}
+
+/** The model a connection's decisions use: its provider's fixed model, or a Foundry connection's decision deployment. */
+export function decisionModelForConnection(metadata: DecisionConnectionMetadata): string | null {
+  const provider = decisionProviderForConnection(metadata);
+  if (provider === "azure_foundry") return metadata.routing?.decisionDeployment ?? null;
+  return provider ? DECISION_MODELS[provider].id : null;
 }

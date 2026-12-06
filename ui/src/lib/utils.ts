@@ -120,6 +120,8 @@ export function providerDisplayName(provider: string): string {
     azure_foundry: "Azure AI Foundry",
     // Fast responses and summaries record a routed connection's catalog slug as provider and biller.
     "azure-foundry": "Azure AI Foundry",
+    // Azure AI Foundry decisions name the decision model's maker.
+    microsoft: "Microsoft",
     openai: "OpenAI",
     openrouter: "OpenRouter",
     ollama: "Ollama",
