@@ -1037,7 +1037,7 @@ The token is stable for the selection, so a warm session resumed by a later run
 keeps working; the session identity ends in `azure-cli`. Because the sign-in
 exists only on this host, these connections run only in local environments, and
 runs or tests on SSH or sandbox targets are refused. They are not offered for
-fast responses or decisions. Claude usage is recorded as metered API usage
+decisions or prompt-injection checks, which accept no Anthropic connection. Claude usage is recorded as metered API usage
 billed by `azure_foundry` on the legacy Claude lanes and the New Runner alike
 (`aiRoutingBiller`), so it is never priced at Anthropic's direct list prices; the
 recorded cost is the one Claude Code reports, not Azure's invoice. The signed-in identity needs the **Cognitive Services
@@ -1064,6 +1064,28 @@ restart until the next request. Regional subscription quota (Azure Resource
 Manager usages) and Azure Monitor metrics are not read. Plugin-runner Claude, which refuses all routing,
 other harnesses, and managed or workload identity in place of the Azure CLI are
 not part of this implementation.
+
+Fast responses and responsibility summaries (2026-12-05): a shared Foundry
+connection can be chosen for fast responses, and its deployments are the model
+choices. The server sends them itself, not through the proxy, because no agent
+is involved: `runTextGenerationProvider` gets a token from the host's Azure CLI
+(the same cached source the proxy uses), calls
+`<resource>/anthropic/v1/messages` with it as a bearer token, and renews it once
+on a 401. If `az` cannot issue a token, the attempt ends as
+`provider_auth_failed` with nothing sent and nothing charged. Their cost events
+record `azure-foundry` as provider and biller, the catalog slug every routed
+connection's fast responses record, and are unpriced unless Foundry reports a
+cost.
+
+Check usage (2026-12-05): `supportsAiConnectionUsage` takes the connection's
+routing and is true for Foundry. `probeUsage` answers from the same proxy
+observations as the Costs page, without a credential or a provider request: one
+limit per observed deployment and unit, scoped to the deployment, with a
+60-second window, used and remaining counts, and `limitReached` when nothing is
+left. A reading older than its window reports only the limit; deployments not
+used since the server started are left out. Connection pools in usage-aware mode
+read this result, but the router plugin that applies the threshold is not in
+this repository, so how a pool treats Foundry limits is not verified here.
 
 ### Gateway completion compatibility
 
