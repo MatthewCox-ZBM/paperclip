@@ -102,6 +102,12 @@ see the permission requirement without making a denied management request.
 Configuration and committed selection are recorded in activity records. Runs
 record the selected member/profile and override notes in the local run log and
 recovery context. These records stay in the instance database.
+A router plugin's `skipped` reasons are kept only for members the host offered it,
+with control characters removed and each reason capped at 200 characters. They are
+added to the selection's notes as "Skipped <connection>: <reason>." lines, so the
+run log and the run's pool details show them, and to the `ai_connection.pool_selected`
+activity record by member ID. An `exhausted` answer's reasons are added to the
+waiting run's error message, and an `unavailable` answer's to its error.
 
 Tests: `cd server && pnpm exec vitest run src/__tests__/ai-connection-router.test.ts`
 plus the existing AI connection, retry accounting, run-dispatch and UI suites.

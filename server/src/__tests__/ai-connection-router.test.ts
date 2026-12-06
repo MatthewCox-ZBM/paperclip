@@ -616,6 +616,18 @@ describe("Azure AI Foundry pool members", () => {
     expect(checkRecord?.details).toMatchObject({ advancesRotation: false, memberId: check.memberId });
   });
 
+  it("keeps a router's skip reasons only for offered members, cleaned and bounded", async () => {
+    const pool = await makePool({ name: "Skip reasons" });
+    proposal.mockImplementationOnce(async (_id, _method, routeRequest) => ({
+      kind: "selected", memberId: routeRequest.candidates[0]!.member.id,
+      skipped: { [routeRequest.candidates[1]!.member.id]: "  over\u0007the\nthreshold  ", "not-offered": "ignored", [routeRequest.candidates[0]!.member.id]: "x".repeat(300) },
+    }));
+    const selected = await resolve(pool.id, "skip-reasons");
+    const skipNotes = selected.notes.filter(note => note.startsWith("Skipped "));
+    expect([...skipNotes].sort()).toEqual([`Skipped Claude: over the threshold.`, `Skipped Codex: ${"x".repeat(200)}.`].sort());
+    expect(JSON.stringify(selected.notes)).not.toContain("ignored");
+  });
+
   it("routes a usage-aware pool around a Foundry deployment that is out of tokens, with the connection pool router plugin", async () => {
     expect(pluginManifestV1Schema.safeParse(routerPluginManifest).success).toBe(true);
     // The host's router service with the plugin's own routing as its worker.
@@ -633,6 +645,10 @@ describe("Azure AI Foundry pool members", () => {
       const mixed = await save("Foundry and Codex", [foundry, members[0]!]);
       const selected = await routed.resolve({ companyId, poolId: mixed.id, agentId, userId: "alice", adapterType: "paperclip_runner", taskKey: "plugin-usage" });
       expect(selected.memberId).toBe(members[0]!.id);
+      // The plugin's reason reaches the run's notes and the selection's activity record.
+      expect(selected.notes).toContain("Skipped Foundry: claude-sonnet-5-5 · tokens: limit reached.");
+      const [record] = await db.select().from(activityLog).where(and(eq(activityLog.action, "ai_connection.pool_selected"), eq(activityLog.entityId, mixed.id)));
+      expect(record?.details).toMatchObject({ skipped: { [foundry.id]: "claude-sonnet-5-5 · tokens: limit reached" }, advancesRotation: true });
 
       // With only the Foundry member, the pool waits for its per-minute window to reset.
       const only = await save("Foundry only", [foundry]);
@@ -640,6 +656,9 @@ describe("Azure AI Foundry pool members", () => {
         .then(() => null, (error: unknown) => error);
       expect(waiting).toBeInstanceOf(AiConnectionPoolExhausted);
       expect(Date.parse((waiting as AiConnectionPoolExhausted).retryAt)).toBe(observedAt + 60_000);
+      // The waiting run says which member is full and why.
+      expect((waiting as AiConnectionPoolExhausted).skippedNotes).toEqual(["Skipped Foundry: claude-sonnet-5-5 · tokens: limit reached."]);
+      expect((waiting as Error).message).toContain("Skipped Foundry: claude-sonnet-5-5 · tokens: limit reached.");
     } finally {
       resetFoundryRateLimits();
     }

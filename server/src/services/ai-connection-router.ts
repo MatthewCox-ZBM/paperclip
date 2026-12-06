@@ -21,7 +21,24 @@ export function applyAiConnectionRouterTaskSettings(config: Record<string, unkno
 }
 export class AiConnectionPoolExhausted extends Error {
   readonly code = "ai_connection_pool_exhausted";
-  constructor(readonly retryAt: string, readonly poolId: string) { super("All eligible pool accounts are over their usage limit. Waiting for usage to reset."); }
+  /** `skippedNotes` say which members the router skipped and why, as recorded on the waiting run. */
+  constructor(readonly retryAt: string, readonly poolId: string, readonly skippedNotes: string[] = []) {
+    super(["All eligible pool accounts are over their usage limit. Waiting for usage to reset.", ...skippedNotes].join(" "));
+  }
+}
+
+const MAX_SKIP_REASON_LENGTH = 200;
+/**
+ * The router plugin's reasons for skipping members, kept only for members the host offered it. Plugin text is
+ * untrusted: control characters are removed and each reason is bounded.
+ */
+function authorizedSkipReasons(skipped: unknown, offered: ReadonlySet<string>): Record<string, string> {
+  if (!skipped || typeof skipped !== "object" || Array.isArray(skipped)) return {};
+  return Object.fromEntries(Object.entries(skipped as Record<string, unknown>).flatMap(([memberId, reason]) => {
+    if (!offered.has(memberId) || typeof reason !== "string") return [];
+    const text = reason.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, MAX_SKIP_REASON_LENGTH);
+    return text ? [[memberId, text]] : [];
+  }));
 }
 
 /**
@@ -225,6 +242,17 @@ export function aiConnectionRouterService(db: Db, workerManager?: PluginWorkerMa
     } finally { if (timer) clearTimeout(timer); }
   }
 
+  /** Readable "Skipped <connection>: <reason>." notes, naming each member by its connection. */
+  async function skipNotes(companyId: string, reasons: Record<string, string>, members: readonly AiConnectionPoolMember[]): Promise<string[]> {
+    const entries = Object.entries(reasons);
+    if (!entries.length) return [];
+    const connectionOf = new Map(members.map((member) => [member.id, member.binding.connectionId] as const));
+    const rows = await db.select({ id: toolConnections.id, name: toolConnections.name }).from(toolConnections)
+      .where(and(eq(toolConnections.companyId, companyId), inArray(toolConnections.id, [...new Set(connectionOf.values())])));
+    const names = new Map(rows.map((row) => [row.id, row.name] as const));
+    return entries.map(([memberId, reason]) => `Skipped ${names.get(connectionOf.get(memberId) ?? "") ?? "a pool member"}: ${reason}.`);
+  }
+
   /**
    * `advanceRotation: false` pins the selection without moving the pool's rotation, for an allocation that checks a
    * harness rather than starts a task, so the next task still gets the member it would have.
@@ -277,14 +305,18 @@ export function aiConnectionRouterService(db: Db, workerManager?: PluginWorkerMa
       }
       const authorizedPool = { ...pool, members: candidates.map((candidate) => candidate.member) };
       const result = await workerManager.call(plugin.id, "routeAiConnection", { companyId: input.companyId, pool: authorizedPool, memberOrder: pool.members.map((member) => member.id), agentId: input.agentId, taskKey: input.taskKey, lastMemberId: cursor.lastMemberId, cursorVersion: cursor.version, ...(pin ? { pinnedMemberId: pin.member.id } : {}), candidates, now: new Date().toISOString() }, 5000);
+      const skipped = authorizedSkipReasons(result.skipped, new Set(candidates.map((offered) => offered.member.id)));
+      const skippedNotes = await skipNotes(input.companyId, skipped, candidates.map((offered) => offered.member));
       if (result.kind === "exhausted") {
         const retry = Date.parse(result.retryAt);
-        throw new AiConnectionPoolExhausted(new Date(Number.isFinite(retry) ? Math.max(Date.now() + 1000, retry) : Date.now() + 60_000).toISOString(), pool.id);
+        throw new AiConnectionPoolExhausted(new Date(Number.isFinite(retry) ? Math.max(Date.now() + 1000, retry) : Date.now() + 60_000).toISOString(), pool.id, skippedNotes);
       }
-      if (result.kind !== "selected") throw unprocessable("No pool account is permitted and compatible for this task");
+      if (result.kind !== "selected") throw unprocessable(skippedNotes.length
+        ? ["No pool account is permitted and compatible for this task.", ...skippedNotes].join(" ")
+        : "No pool account is permitted and compatible for this task");
       const candidate = candidates.find((v) => v.member.id === result.memberId);
       if (!candidate || (pin && candidate.member.id !== pin.member.id)) throw unprocessable("The router returned an unauthorized member");
-      const selected: AiConnectionRouterSelection = { poolId: row.id, memberId: candidate.member.id, binding: candidate.member.binding, runtimeConfig: candidate.runtimeConfig, notes: candidate.notes };
+      const selected: AiConnectionRouterSelection = { poolId: row.id, memberId: candidate.member.id, binding: candidate.member.binding, runtimeConfig: candidate.runtimeConfig, notes: [...candidate.notes, ...skippedNotes] };
       if (pin) return selected;
       const committed = await db.transaction(async (tx) => {
         const [locked] = await tx.select().from(aiConnectionRouterCursors).where(and(eq(aiConnectionRouterCursors.poolId, row.id), eq(aiConnectionRouterCursors.companyId, input.companyId))).for("update");
@@ -300,7 +332,7 @@ export function aiConnectionRouterService(db: Db, workerManager?: PluginWorkerMa
         await tx.insert(aiConnectionTaskPins).values({ companyId: input.companyId, poolId: row.id, agentId: input.agentId, taskKey: input.taskKey, selection: selected, member: candidate.member });
         const advancesRotation = input.advanceRotation !== false;
         if (advancesRotation) await tx.update(aiConnectionRouterCursors).set({ lastMemberId: candidate.member.id, version: sql`${aiConnectionRouterCursors.version} + 1` }).where(eq(aiConnectionRouterCursors.poolId, row.id));
-        await logActivity(tx as unknown as Db, { companyId: input.companyId, actorType: "system", actorId: "system", agentId: input.agentId, action: "ai_connection.pool_selected", entityType: "tool_connection", entityId: row.id, details: { memberId: candidate.member.id, connectionId: candidate.member.binding.connectionId, taskKey: input.taskKey, advancesRotation } });
+        await logActivity(tx as unknown as Db, { companyId: input.companyId, actorType: "system", actorId: "system", agentId: input.agentId, action: "ai_connection.pool_selected", entityType: "tool_connection", entityId: row.id, details: { memberId: candidate.member.id, connectionId: candidate.member.binding.connectionId, taskKey: input.taskKey, advancesRotation, ...(Object.keys(skipped).length ? { skipped } : {}) } });
         return { retry: false };
       });
       if (!committed.retry) return selected;
