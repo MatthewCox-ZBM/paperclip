@@ -6,6 +6,7 @@ import { centsToUnits, unitsToCents, type AiProviderRouting, type DecisionAnswer
 import type { AzureCliTokenSource } from "./azure-cli-token.js";
 import { foundryDecisionModel } from "./foundry-decision-model.js";
 import { foundryServerAuth, foundryTokenUnavailableReceipt } from "./foundry-server-auth.js";
+import { FOUNDRY_HOST_SIGN_IN_REASON } from "./foundry-host-sign-in.js";
 
 export interface DecisionProviderReceipt {
   inputTokens: number | null; outputTokens: number | null; providerRequestId: string | null;
@@ -69,7 +70,7 @@ export async function runDecisionProvider(input: {
       auth = await foundryServerAuth(input.routing, { tokens: options.azureCliTokens, fetch: options.fetch });
     } catch {
       // The receipt never carries what az printed.
-      return { errorCode: "provider_auth_failed", noProviderWork: true, receipt: foundryTokenUnavailableReceipt() };
+      return { errorCode: FOUNDRY_HOST_SIGN_IN_REASON, noProviderWork: true, receipt: foundryTokenUnavailableReceipt() };
     }
     native = foundryDecisionModel(input.model, { resourceUrl: input.routing.baseUrl, token: auth.token, fetch: auth.fetch });
   } else native = input.provider === "openai"

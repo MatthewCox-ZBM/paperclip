@@ -85,7 +85,7 @@ describe("Azure AI Foundry decisions", () => {
     const fetch = vi.fn();
     const signedOut = await decide(fetch, { getToken: vi.fn(async () => { throw new Error("az: secret-detail"); }), forget: vi.fn() });
     expect(fetch).not.toHaveBeenCalled();
-    expect(signedOut).toMatchObject({ errorCode: "provider_auth_failed", noProviderWork: true, receipt: { costCents: "0.0000000" } });
+    expect(signedOut).toMatchObject({ errorCode: "azure_cli_unavailable", noProviderWork: true, receipt: { costCents: "0.0000000" } });
     expect(JSON.stringify(signedOut)).not.toContain("secret-detail");
 
     const limited = await decide(vi.fn(async () => json({ error: { code: "429", message: "secret-upstream" } }, 429)));

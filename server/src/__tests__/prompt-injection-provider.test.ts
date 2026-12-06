@@ -127,7 +127,7 @@ describe("prompt injection checks through Azure AI Foundry", () => {
       fetch, azureCliTokens: { getToken: vi.fn(async () => { throw new Error("az: secret-detail"); }), forget: vi.fn() },
     });
     expect(fetch).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ errorCode: "provider_auth_failed", noProviderWork: true, receipt: { costCents: "0.0000000" } });
+    expect(result).toMatchObject({ errorCode: "azure_cli_unavailable", noProviderWork: true, receipt: { costCents: "0.0000000" } });
     expect(JSON.stringify(result)).not.toContain("secret-detail");
   });
 });

@@ -18,6 +18,7 @@ import {
 import type { DecisionProviderReceipt } from "./decision-model-provider.js";
 import type { AzureCliTokenSource } from "./azure-cli-token.js";
 import { foundryServerAuth, foundryTokenUnavailableReceipt } from "./foundry-server-auth.js";
+import { FOUNDRY_HOST_SIGN_IN_REASON } from "./foundry-host-sign-in.js";
 
 const SYSTEM = `Return only a brief, positive acknowledgement as plain text in the assigned assistant's voice and the user's language.
 One sentence, at most two, at most 320 characters.
@@ -224,7 +225,7 @@ export async function runTextGenerationProvider(
       ({ token: credential, fetch: fetchImpl } = await foundryServerAuth(route, { tokens: options.azureCliTokens, fetch: options.fetch }));
     } catch {
       // The receipt never carries what az printed.
-      return { errorCode: "provider_auth_failed", noProviderWork: true, receipt: foundryTokenUnavailableReceipt() };
+      return { errorCode: FOUNDRY_HOST_SIGN_IN_REASON, noProviderWork: true, receipt: foundryTokenUnavailableReceipt() };
     }
   }
   try {

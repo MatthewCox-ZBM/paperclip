@@ -20,6 +20,7 @@ const failureMessages: Record<string, string> = {
   incompatible_connection: "Choose a supported OpenAI or OpenRouter API connection, or an Azure AI Foundry connection with a decision deployment.",
   budget_blocked: "The company or task budget prevents this request. Review Costs and Budgets.",
   provider_auth_failed: "The provider rejected the connection. Reconnect it and try again.",
+  azure_cli_unavailable: "The Azure CLI on the Paperclip host could not issue an Azure AI Foundry token. Run az login there, then test again.",
   provider_rate_limited: "The provider is rate limited. Try again later.",
   timeout: "The provider did not respond in time. Billing is unresolved; review Costs.",
   refused: "The model declined the test. Review the connection and try again.",

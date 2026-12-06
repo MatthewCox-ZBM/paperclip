@@ -12,6 +12,7 @@ import { providerUsageReceipt, rateCardReceipt } from "./provider-usage.js";
 import type { DecisionProviderReceipt } from "./decision-model-provider.js";
 import type { AzureCliTokenSource } from "./azure-cli-token.js";
 import { foundryServerAuth, foundryTokenUnavailableReceipt } from "./foundry-server-auth.js";
+import { FOUNDRY_HOST_SIGN_IN_REASON } from "./foundry-host-sign-in.js";
 
 // Custom policy format: scope, violations, exceptions, then a closed output contract.
 export const PROMPT_INJECTION_POLICY = `# Tool-result prompt injection policy ${PROMPT_INJECTION_POLICY_VERSION}
@@ -86,7 +87,7 @@ export async function runPromptInjectionProvider(input: {
       foundryAuth = await foundryServerAuth(foundry, { tokens: options.azureCliTokens, fetch: options.fetch });
     } catch {
       // The receipt never carries what az printed.
-      return { errorCode: "provider_auth_failed", noProviderWork: true, receipt: foundryTokenUnavailableReceipt() };
+      return { errorCode: FOUNDRY_HOST_SIGN_IN_REASON, noProviderWork: true, receipt: foundryTokenUnavailableReceipt() };
     }
   }
   let requestTooLarge = false;

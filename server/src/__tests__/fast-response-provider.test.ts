@@ -551,7 +551,7 @@ describe("fast responses through Azure AI Foundry", () => {
     const result = await runFastResponseProvider(foundryInput(foundry), { fetch, azureCliTokens });
     expect(fetch).not.toHaveBeenCalled();
     expect(result).toMatchObject({
-      errorCode: "provider_auth_failed",
+      errorCode: "azure_cli_unavailable",
       noProviderWork: true,
       receipt: { inputTokens: 0, outputTokens: 0, costCents: "0.0000000" },
     });

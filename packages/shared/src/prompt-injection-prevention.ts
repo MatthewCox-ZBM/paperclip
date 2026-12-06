@@ -45,7 +45,9 @@ export interface PromptInjectionPreventionSettingsResponse {
 export type PromptInjectionFallbackReason =
   | "not_configured" | "disabled" | "access_denied" | "connection_unavailable" | "incompatible_connection"
   | "budget_blocked" | "input_too_large" | "input_redaction_mismatch" | "timeout" | "provider_auth_failed" | "provider_rate_limited"
-  | "provider_failed" | "invalid_output" | "interrupted";
+  | "provider_failed" | "invalid_output" | "interrupted"
+  /** The Paperclip host's Azure CLI could not issue an Azure AI Foundry token. */
+  | "azure_cli_unavailable";
 export type PromptInjectionModelOutcome =
   | { status: "classified"; violation: boolean; findings: PromptInjectionFinding[]; model: string; invocationId: string; policyVersion: string }
   | { status: "unavailable" | "failed"; reason: PromptInjectionFallbackReason; model?: string; invocationId?: string };
