@@ -394,6 +394,25 @@ function isManagedShimContents(contents: string): boolean {
   );
 }
 
+/** The CLI entrypoint a managed shim runs: the one inside this home's current install. */
+function managedShimEntrypoint(paths: InstallStorePaths): string {
+  return path.join(paths.currentPath, "node_modules", "paperclipai", "dist", "index.js");
+}
+
+/**
+ * Whether the shim is a managed shim that runs another Paperclip home's install. The shim lives in the user's
+ * ~/.local/bin, which every home shares, so a home with its own PAPERCLIP_HOME finds the default home's shim there.
+ */
+export function managedShimTargetsAnotherHome(paths = resolveInstallStorePaths()): boolean {
+  let contents: string;
+  try {
+    contents = fs.readFileSync(paths.shimPath, "utf8");
+  } catch {
+    return false;
+  }
+  return isManagedShimContents(contents) && !contents.includes(` ${shellQuote(managedShimEntrypoint(paths))} "$@"`);
+}
+
 export function writeManagedShim(paths = resolveInstallStorePaths()): void {
   assertManagedShimWritable(paths);
   const homeDir = path.dirname(path.dirname(path.dirname(paths.shimPath)));
@@ -402,7 +421,7 @@ export function writeManagedShim(paths = resolveInstallStorePaths()): void {
   fs.mkdirSync(localDir, { recursive: true, mode: 0o755 });
   fs.mkdirSync(path.dirname(paths.shimPath), { recursive: true, mode: 0o755 });
   assertManagedShimWritable(paths);
-  const entrypoint = path.join(paths.currentPath, "node_modules", "paperclipai", "dist", "index.js");
+  const entrypoint = managedShimEntrypoint(paths);
   // ACP servers and package-manager shims use /usr/bin/env node. Pin their
   // runtime too, even when systemd/launchd supplies a different PATH.
   const contents = `#!/bin/sh\n# ${MANAGED_SHIM_MARKER}\nset -eu\nexport PATH=${shellQuote(path.dirname(process.execPath))}:"\${PATH:-/usr/local/bin:/usr/bin:/bin}"\nexec ${shellQuote(process.execPath)} ${shellQuote(entrypoint)} "\$@"\n`;

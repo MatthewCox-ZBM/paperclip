@@ -45,6 +45,33 @@ describe("managed install doctor checks", () => {
     expect(managedInstallChecks(paths).every((result) => result.status === "pass")).toBe(true);
   });
 
+  it("ignores another home's managed shim, which a separate PAPERCLIP_HOME finds in the shared ~/.local/bin", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-install-doctor-"));
+    const defaultHome = resolveInstallStorePaths({ paperclipHome: path.join(root, ".paperclip"), homeDir: root });
+    const separateHome = resolveInstallStorePaths({ paperclipHome: path.join(root, "separate-home"), homeDir: root });
+    writeManagedShim(defaultHome);
+    expect(separateHome.shimPath).toBe(defaultHome.shimPath);
+
+    expect(managedInstallChecks(separateHome)).toEqual([
+      expect.objectContaining({ name: "Managed install", status: "pass" }),
+    ]);
+    // The shim still marks the default home's own install as present, so its missing manifest still fails.
+    expect(managedInstallChecks(defaultHome)).toEqual([
+      expect.objectContaining({ name: "Managed install manifest", status: "fail" }),
+    ]);
+  });
+
+  it("still counts an unrecognized file at the shim path as an install artifact", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-install-doctor-"));
+    const paths = resolveInstallStorePaths({ paperclipHome: path.join(root, "separate-home"), homeDir: root });
+    fs.mkdirSync(path.dirname(paths.shimPath), { recursive: true });
+    fs.writeFileSync(paths.shimPath, "#!/bin/sh\nexec something-else \"$@\"\n");
+
+    expect(managedInstallChecks(paths)).toEqual([
+      expect.objectContaining({ name: "Managed install manifest", status: "fail" }),
+    ]);
+  });
+
   it("fails when managed artifacts exist without a manifest", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-install-doctor-"));
     const paths = resolveInstallStorePaths({

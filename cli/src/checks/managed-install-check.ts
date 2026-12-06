@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   MANAGED_SHIM_MARKER,
+  managedShimTargetsAnotherHome,
   readInstallManifest,
   resolveInstallStorePaths,
   type InstallStorePaths,
@@ -22,7 +23,8 @@ function hasManagedArtifacts(paths: InstallStorePaths): boolean {
     paths.manifestPath,
     paths.markerPath,
     paths.currentPath,
-    paths.shimPath,
+    // Another home's managed shim is not this home's install: a separate PAPERCLIP_HOME shares ~/.local/bin.
+    ...(managedShimTargetsAnotherHome(paths) ? [] : [paths.shimPath]),
   ].some((entry) => fs.existsSync(entry));
   if (persistentArtifacts) return true;
   try {
