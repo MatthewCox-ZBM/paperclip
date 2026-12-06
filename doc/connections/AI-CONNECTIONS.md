@@ -1128,6 +1128,34 @@ tokens alike: $0.042 per million when Foundry reports `microsoft-decision-1`, an
 otherwise the highest decision-model price, $0.05 (Decision 1.1, Data Zone).
 Amazon Bedrock's prices are not verified, so its usage stays unpriced.
 
+Host sign-in (2026-12-05): Foundry connections depend on the Paperclip host's
+Azure CLI sign-in, which belongs to the host, not to any connection, so it is
+never stored on a row. A cached token keeps working after the sign-in itself
+expires, until the token does (typically within 60-90 minutes); the next refresh
+then fails. `azure-cli-token.ts` records each tenant's last outcome
+(`signInState`) and answers a failure from memory for 30 seconds instead of
+starting `az` for every request. While the last attempt failed:
+
+- AI connection summaries report the connection as `needs_attention` with the
+  fix as `unavailableReason`, and the tool-connection list and read routes show
+  it as `healthStatus: "error"` with that message (`withFoundryHostHealth`), so the
+  Apps pages flag it;
+- runs check the sign-in in `prepareManagedAiRuntime` before anything starts and
+  pause with `configurationIncomplete.reason: "azure_cli_unavailable"`, whose
+  task notice asks for `az login` on the host (no request to reconnect an AI
+  account is attached, and it is not recorded as an owned selection failure);
+- fast responses, responsibility summaries, decisions, and prompt injection
+  checks end with error code `azure_cli_unavailable` and no charge;
+- a Foundry quota account reports `errorFamily: "azure_cli_unavailable"`.
+
+The connection's account panel checks the sign-in on demand, bypassing the
+remembered failure (`checkFoundryHostSignIn`), and names the signed-in user (or
+application) and tenant from the token's claims, with the token's expiry. After
+`az login` on the host, that check or any Foundry request clears every flag;
+paused tasks are continued as usual. Messages are fixed text by failure kind
+(signed out or expired, `az` missing, timed out, unusable reply) and never
+include what `az` printed.
+
 ### Gateway completion compatibility
 
 Provider-facing `paperclip_finish` accepts an omitted or `null` continuation for
