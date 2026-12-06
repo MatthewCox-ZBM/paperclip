@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { createIsolatedTestHome } from "./helpers/isolated-test-home.js";
 import path from "node:path";
-import { and, eq } from "drizzle-orm";
-import { createDb, closeRegisteredClients, companies, agents, authUsers, companyMemberships, connectionGrants, plugins, aiConnectionRouterCursors, aiConnectionTaskPins, toolConnections, companySecrets, heartbeatRuns, issues, dotAgentBindings, grokBotRoutines } from "@paperclipai/db";
+import { and, eq, sql } from "drizzle-orm";
+import { activityLog, createDb, closeRegisteredClients, companies, agents, authUsers, companyMemberships, connectionGrants, plugins, aiConnectionRouterCursors, aiConnectionTaskPins, toolConnections, companySecrets, heartbeatRuns, issues, dotAgentBindings, grokBotRoutines } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "@paperclipai/db/test-embedded-postgres";
 import type { AiConnectionPoolMember, AiConnectionRouterRequest, AiConnectionRouterResult, PaperclipPluginManifestV1 } from "@paperclipai/shared";
 import { aiConnectionRouterService, AiConnectionPoolExhausted, poolMemberRuntimeConfig, applyAiConnectionRouterTaskSettings } from "../services/ai-connection-router.js";
@@ -603,6 +603,17 @@ describe("Azure AI Foundry pool members", () => {
       .toMatchObject({ model: "team-haiku", modelReasoningEffort: "high" });
     expect(poolMemberRuntimeConfig(custom, "paperclip_runner", { overrides: { modelReasoningEffort: "max" }, routing }))
       .toMatchObject({ notes: ["Effort override is unavailable for this member; using its default."] });
+  });
+
+  it("pins a harness check without moving the rotation, so the agent's first task gets the member the check used", async () => {
+    const pool = await makePool({ name: "Rotation held" });
+    const check = await resolve(pool.id, "lifecycle:check-rotation", { advanceRotation: false });
+    const first = await resolve(pool.id, "rotation-first-task");
+    expect(first.memberId).toBe(check.memberId);
+    expect((await resolve(pool.id, "rotation-second-task")).memberId).not.toBe(first.memberId);
+    const [checkRecord] = await db.select().from(activityLog).where(and(eq(activityLog.action, "ai_connection.pool_selected"),
+      eq(activityLog.entityId, pool.id), sql`${activityLog.details}->>'taskKey' = 'lifecycle:check-rotation'`));
+    expect(checkRecord?.details).toMatchObject({ advancesRotation: false, memberId: check.memberId });
   });
 
   it("routes a usage-aware pool around a Foundry deployment that is out of tokens, with the connection pool router plugin", async () => {

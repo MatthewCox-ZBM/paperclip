@@ -30,6 +30,11 @@ the task pin and cursor advance together. Pins use company, pool, agent and the
 existing task key (including `__heartbeat__`). Wakes without a task key retain
 the original run ID as an affinity key in retry context. Conflicts retry at most
 20 times; contention beyond that returns an actionable conflict.
+Harness verification for a new or resumed agent (`agent-harness-verification.ts`,
+task key `lifecycle:<operation>`) pins a member with `advanceRotation: false`: the
+pin is kept for repair, but the cursor does not move, so checking an agent's harness
+does not shift which member its first task gets. The selection's activity record
+says `advancesRotation: false`.
 
 Pins snapshot the concrete binding and member profile. Removing or editing a
 member affects future allocations. Composer changes can change a supported

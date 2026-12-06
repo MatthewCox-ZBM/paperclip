@@ -110,9 +110,11 @@ export function agentHarnessVerificationService(db: Db, manager: PluginWorkerMan
     const usesCloudTrial = !binding && isAgentUsingCloudTrialInference(agent.runtimeConfig);
     let config = agent.adapterConfig;
     if (binding?.mode === "router") {
+      // Checking the harness pins a member for this lifecycle operation but is not a task: the pool's rotation stays
+      // put, so creating or resuming an agent does not shift which member its first task gets.
       const selected = await aiConnectionRouterService(db, manager).resolve({ companyId: agent.companyId,
         poolId: binding.connectionId, agentId: agent.id, userId: responsibleUserId,
-        adapterType: agent.adapterType, taskKey: `lifecycle:${agent.lifecycleOperation!.id}` });
+        adapterType: agent.adapterType, taskKey: `lifecycle:${agent.lifecycleOperation!.id}`, advanceRotation: false });
       binding = selected.binding;
       config = { ...config, ...selected.runtimeConfig };
     }
