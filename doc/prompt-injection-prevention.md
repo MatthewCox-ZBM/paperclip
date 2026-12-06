@@ -7,7 +7,9 @@ Decision model settings are no longer duplicated in General settings.
 A connection manager can choose a **shared OpenRouter API-key connection**,
 optionally edit the model, enable model checks, and save. The default is
 `openai/gpt-oss-safeguard-20b`. Use an OpenRouter API model ID without an extra
-`openrouter/` prefix. Model suggestions are optional; a catalog outage does not
+`openrouter/` prefix. A **shared Azure AI Foundry connection** can be chosen
+instead; its model must be one of the connection's Claude deployments (the first
+is suggested), and the Paperclip host's Azure CLI sign-in authenticates it. Model suggestions are optional; a catalog outage does not
 prevent manual entry. New companies and existing installations stay unconfigured
 until explicitly saved. Clearing the selection does not delete the connection.
 A missing/deleted selection can still be disabled or replaced.

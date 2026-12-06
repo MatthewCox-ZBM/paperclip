@@ -1036,8 +1036,7 @@ selection. The proxy:
 The token is stable for the selection, so a warm session resumed by a later run
 keeps working; the session identity ends in `azure-cli`. Because the sign-in
 exists only on this host, these connections run only in local environments, and
-runs or tests on SSH or sandbox targets are refused. They are not offered for
-decisions or prompt-injection checks, which accept no Anthropic connection. Claude usage is recorded as metered API usage
+runs or tests on SSH or sandbox targets are refused. Claude usage is recorded as metered API usage
 billed by `azure_foundry` on the legacy Claude lanes and the New Runner alike
 (`aiRoutingBiller`), so it is never priced at Anthropic's direct list prices; the
 recorded cost is the one Claude Code reports, not Azure's invoice. The signed-in identity needs the **Cognitive Services
@@ -1086,6 +1085,28 @@ left. A reading older than its window reports only the limit; deployments not
 used since the server started are left out. Connection pools in usage-aware mode
 read this result, but the router plugin that applies the threshold is not in
 this repository, so how a pool treats Foundry limits is not verified here.
+
+Decisions and prompt injection checks (2026-12-05): the server sends both itself
+with a token from the host's Azure CLI (`foundry-server-auth.ts`, shared with
+fast responses: one renewal on a 401, and a failed `az` call ends as
+`provider_auth_failed` with nothing sent or charged). A Foundry connection that
+names an optional `decisionDeployment` in its routing (such as a
+Microsoft-Decision-1 deployment; it may not repeat a Claude deployment) is a
+decision choice, with that deployment as its model. `foundry-decision-model.ts`
+posts to `<resource>/providers/microsoft/v1/systemone` in the decisions protocol
+OpenRouter's Decisions API uses: `noul`, `choice`, and `score` questions keyed by
+ID, and answers keyed by ID with full-precision distributions and confidences.
+Decision cost events record provider `microsoft` and biller `azure_foundry`. Any
+shared Foundry connection can run prompt injection checks with one of its Claude
+deployments as the model, under the same policy and verdict contract, through
+`<resource>/anthropic/v1/messages`; saving another model is refused, and a model
+later removed from the connection makes checks fall back to built-in detection
+(`incompatible_connection`). Each check records its biller on
+`prompt_injection_invocations.biller` (migration `0519`; null on older rows means
+OpenRouter), so its cost event reads provider `anthropic`, biller
+`azure_foundry`. Both features keep a Foundry connection without a stored
+secret: their admission skips the secret-revision fence that key connections
+use. Decisions and checks are unpriced, as Paperclip has no Azure price list.
 
 ### Gateway completion compatibility
 
