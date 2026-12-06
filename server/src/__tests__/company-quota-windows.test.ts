@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@paperclipai/db";
 const mocks = vi.hoisted(() => ({
   accounts: vi.fn(),
+  connections: vi.fn(),
   credential: vi.fn(),
   refresh: vi.fn(),
   codex: vi.fn(),
@@ -11,6 +12,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../services/ai-connections.js", () => ({
   aiConnectionService: () => ({
     quotaAccounts: mocks.accounts,
+    // Azure AI Foundry quota accounts come from the connection list; none here.
+    list: mocks.connections,
     credential: mocks.credential,
     refreshQuotaCredential: mocks.refresh,
   }),
@@ -58,6 +61,7 @@ const account = (id: string, provider = "openai", status = "connected") => ({
 describe("connected account quotas", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.connections.mockResolvedValue([]);
     revision = 1;
     mocks.refresh.mockRejectedValue(new Error("authentication_required"));
     mocks.credential.mockResolvedValue(

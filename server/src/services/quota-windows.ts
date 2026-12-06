@@ -1,4 +1,4 @@
-import type { ProviderQuotaResult } from "@paperclipai/shared";
+import { AZURE_FOUNDRY_QUOTA_SOURCE, type ProviderQuotaResult } from "@paperclipai/shared";
 import { redactDiagnosticText } from "@paperclipai/adapter-utils";
 import { listServerAdapters } from "../adapters/registry.js";
 import { logger } from "../middleware/logger.js";
@@ -8,20 +8,47 @@ import { companySecrets, companySecretVersions, userSecretDefinitions, type Db }
 import { fetchCodexQuota } from "@paperclipai/adapter-codex-local/server";
 import { fetchClaudeQuota } from "@paperclipai/adapter-claude-local/server";
 import { aiConnectionService } from "./ai-connections.js";
+import { foundryQuotaWindows } from "./foundry-rate-limits.js";
 import { trackIdleWork } from "./task-admission.js";
 
 const accountRequests = new Map<string, { expires: number; result: Promise<ProviderQuotaResult> }>();
 const publicError = "Subscription quota is currently unavailable. Check usage with your provider.";
 
+/**
+ * Azure AI Foundry connections the user can see, as Anthropic quota accounts (Foundry spend is Anthropic spend billed by
+ * Azure): each deployment's per-minute token and request limits as Paperclip's Foundry proxy last saw them. No
+ * provider request is made here.
+ */
+async function foundryQuotaResults(service: ReturnType<typeof aiConnectionService>, companyId: string, userId: string): Promise<ProviderQuotaResult[]> {
+  const seen = new Set<string>();
+  return (await service.list(companyId, userId)).flatMap((connection): ProviderQuotaResult[] => {
+    if (connection.routing?.kind !== "azure_foundry" || seen.has(connection.id)) return [];
+    seen.add(connection.id);
+    const { windows, capturedAt } = foundryQuotaWindows(connection.id, connection.routing.models.map(model => model.id));
+    const connected = connection.status === "connected";
+    return [{
+      provider: "anthropic",
+      accountKey: createHash("sha256").update(JSON.stringify([companyId, connection.id, connection.grantId, AZURE_FOUNDRY_QUOTA_SOURCE])).digest("hex"),
+      accountLabel: `${connection.name} · Azure AI Foundry`,
+      source: AZURE_FOUNDRY_QUOTA_SOURCE,
+      ok: connected,
+      ...(connected ? {} : { errorFamily: "connection_unavailable", error: "Reconnect or enable this AI connection to use it." }),
+      windows,
+      ...(capturedAt ? { capturedAt } : {}),
+    }];
+  });
+}
+
 /** Managed connections use their own credentials regardless of where agents run.
  * Never silently substitute the control-plane host's login for a remote account. */
 export async function fetchCompanyQuotaWindows(db: Db, companyId: string, userId: string): Promise<ProviderQuotaResult[]> {
   const service = aiConnectionService(db);
-  const accounts = await service.quotaAccounts(companyId, userId);
+  const [accounts, foundry] = await Promise.all([service.quotaAccounts(companyId, userId), foundryQuotaResults(service, companyId, userId)]);
   if (!accounts.length) {
-    return ["anthropic", "openai"].map(provider => ({ provider, ok: false,
+    // Prompt to connect a subscription only for a provider with no quota of any kind to show.
+    return [...["anthropic", "openai"].filter(provider => !foundry.some(result => result.provider === provider)).map(provider => ({ provider, ok: false,
       accountKey: `unconnected:${companyId}:${provider}`, source: "managed-connection",
-      errorFamily: "credentials_unavailable", error: "Connect a subscription account in AI connections to view its quota.", windows: [] }));
+      errorFamily: "credentials_unavailable", error: "Connect a subscription account in AI connections to view its quota.", windows: [] })), ...foundry];
   }
   // Resolve revision metadata before consulting the cache, so rotation and
   // revocation cannot serve windows associated with an old credential.
@@ -131,7 +158,7 @@ export async function fetchCompanyQuotaWindows(db: Db, companyId: string, userId
       results[index] = await readAccount(accounts[index]);
     }
   }));
-  return results;
+  return [...results, ...foundry];
 }
 
 const QUOTA_PROVIDER_TIMEOUT_MS = 20_000;

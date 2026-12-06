@@ -190,6 +190,9 @@ export function aiRoutingBiller(routing: unknown): "aws_bedrock" | "azure_foundr
   return kind === "bedrock" ? "aws_bedrock" : kind === "azure_foundry" ? "azure_foundry" : undefined;
 }
 
+/** Quota source of an Azure AI Foundry connection's per-minute rate limits, as the Foundry proxy observed them. */
+export const AZURE_FOUNDRY_QUOTA_SOURCE = "azure-foundry-rate-limits";
+
 /** Catalog identity is derived from routing, including accounts saved before these rows existed. */
 export function aiConnectionCatalogSlug(provider: string, routing?: Pick<AiProviderRouting, "kind" | "protocol">): string {
   if (routing?.kind === "gateway") {

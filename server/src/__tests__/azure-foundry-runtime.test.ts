@@ -13,6 +13,8 @@ import { foundryInferenceProxyRoutes } from "../routes/foundry-inference.js";
 import { prepareManagedAiRuntime } from "../services/ai-connection-runtime.js";
 import { aiConnectionService } from "../services/ai-connections.js";
 import { createFoundryInferenceProxy, FOUNDRY_INFERENCE_PROXY_PATH } from "../services/foundry-inference-proxy.js";
+import { recordFoundryRateLimits, resetFoundryRateLimits } from "../services/foundry-rate-limits.js";
+import { fetchCompanyQuotaWindows } from "../services/quota-windows.js";
 
 let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
 let db: ReturnType<typeof createDb>;
@@ -35,6 +37,7 @@ beforeAll(async () => {
   await db.insert(agents).values({ id: agentId, companyId, name: "Foundry agent", adapterType: "claude_local" });
 }, 90_000);
 afterAll(async () => {
+  resetFoundryRateLimits();
   await database?.cleanup();
   vi.unstubAllEnvs();
   if (home) await rm(home, { recursive: true, force: true });
@@ -112,3 +115,36 @@ it("runs Claude through Paperclip's Foundry proxy with no stored key, and the pr
     await defaulted.cleanup();
   }
 }, 120_000);
+
+it("shows each Foundry deployment's observed rate limits as an Anthropic quota account, in place of the subscription prompt", async () => {
+  const quotaCompanyId = randomUUID();
+  await db.insert(companies).values({ id: quotaCompanyId, name: "Foundry quota", issuePrefix: "FDQ" });
+  await db.insert(companyMemberships).values({ companyId: quotaCompanyId, principalId: owner, principalType: "user", status: "active", membershipRole: "owner" });
+  const saved = await aiConnectionService(db).save(quotaCompanyId, owner, {
+    provider: "anthropic", method: "api_key", name: "Quota Foundry", ownership: "shared", allAgents: true, agentIds: [], routing,
+  }, "");
+  recordFoundryRateLimits(saved.connectionId, "claude-haiku-5-5", new Headers({
+    "x-ratelimit-key": "claude-haiku-5-5",
+    "x-ratelimit-limit-tokens": "573000", "x-ratelimit-remaining-tokens": "429750", "x-ratelimit-renewalperiod-tokens": "60",
+    "x-ratelimit-limit-requests": "573", "x-ratelimit-remaining-requests": "572", "x-ratelimit-renewalperiod-requests": "60",
+  }));
+
+  const results = await fetchCompanyQuotaWindows(db, quotaCompanyId, owner);
+  // OpenAI still prompts for a subscription; Anthropic shows the Foundry account instead.
+  expect(results.map(result => [result.provider, result.source])).toEqual([["openai", "managed-connection"], ["anthropic", "azure-foundry-rate-limits"]]);
+  const foundry = results[1]!;
+  expect(foundry).toMatchObject({ ok: true, accountLabel: "Quota Foundry · Azure AI Foundry" });
+  expect(foundry.accountKey).toMatch(/^[0-9a-f]{64}$/);
+  expect(foundry.capturedAt).toEqual(expect.any(String));
+  expect(foundry.windows.map(window => [window.label, window.usedPercent, window.valueLabel])).toEqual([
+    ["claude-haiku-5-5 · tokens/min", 25, "429,750 of 573,000 tokens left"],
+    ["claude-haiku-5-5 · requests/min", 0.2, "572 of 573 requests left"],
+    ["claude-sonnet-5-5", null, "Not observed yet"],
+  ]);
+  expect(JSON.stringify(results)).not.toContain("services.ai.azure.com");
+
+  await db.update(toolConnections).set({ enabled: false }).where(eq(toolConnections.id, saved.connectionId));
+  expect((await fetchCompanyQuotaWindows(db, quotaCompanyId, owner))[1]).toMatchObject({
+    provider: "anthropic", ok: false, errorFamily: "connection_unavailable",
+  });
+}, 60_000);
