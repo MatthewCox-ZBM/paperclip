@@ -1169,8 +1169,11 @@ member on its first deployment and suggests the rest. Efforts follow the
 deployment name (`claudeLocalReasoningEffortsForModel`): a Claude model ID gets
 that model's efforts, and any other name gets low, medium, and high; an effort
 outside them is dropped with a note. Usage-aware pools read the member's
-Check usage result (above); how the external router plugin weighs it is not
-verified here. Members still run only in local environments, and a host that is
+Check usage result (above). With the open router plugin
+(`packages/plugins/plugin-connection-pool-router`), a deployment's per-minute
+limits count for the member running that deployment: a deployment out of tokens is
+skipped for new tasks, and a pool of only such members waits until the minute's
+window resets. Members still run only in local environments, and a host that is
 signed out pauses the task as described above.
 
 ### Gateway completion compatibility

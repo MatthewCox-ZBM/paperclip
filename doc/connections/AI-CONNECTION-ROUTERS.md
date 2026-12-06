@@ -64,6 +64,17 @@ the chosen threshold wait; known exhaustion defers pinned turns. The deferred
 run schedules `ai_connection_pool_wait` without spending the failure retry
 budget, and the UI labels that retry as **Pool exhausted**.
 
+An open router lives in this repository at
+`packages/plugins/plugin-connection-pool-router` (plugin ID
+`paperclip.connection-pool-router`). It is worker-only and stateless: rotation
+from the member after the last selection; in usage-aware pools, members at or over
+the threshold are skipped for new tasks (an account-wide limit, or one scoped to the
+member's model, counts; an unknown or failed observation never blocks), pinned tasks
+move only when their member is exhausted, and an all-skipped pool waits until the
+first member's blocking limits reset. Its README covers installation;
+`ai-connection-router.test.ts` runs the host's router service with its routing as
+the worker.
+
 Operators choose **Connectors → AI connection pool → Add connection pool**,
 select existing accounts, arrange their order, and create a paused connection.
 The normal account page supports rename, member changes, enabling, and removal.
