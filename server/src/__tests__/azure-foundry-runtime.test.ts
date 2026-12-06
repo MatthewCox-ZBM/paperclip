@@ -11,6 +11,8 @@ import { agents, companies, companyMemberships, costEvents, createDb, environmen
 import { startEmbeddedPostgresTestDatabase } from "@paperclipai/db/test-embedded-postgres";
 import { DECISION_TEST_REQUEST } from "@paperclipai/shared";
 import { foundryInferenceProxyRoutes } from "../routes/foundry-inference.js";
+import { AzureCliTokenError, setDefaultAzureCliTokenSourceForTests, type AzureCliSignInState } from "../services/azure-cli-token.js";
+import { isFoundryHostSignInFailure, withFoundryHostHealth } from "../services/foundry-host-sign-in.js";
 import { prepareManagedAiRuntime } from "../services/ai-connection-runtime.js";
 import { aiConnectionService } from "../services/ai-connections.js";
 import { runDecisionProvider } from "../services/decision-model-provider.js";
@@ -33,7 +35,24 @@ const routing = {
   baseUrl: "https://my-res.services.ai.azure.com", models: [{ id: "claude-haiku-5-5" }, { id: "claude-sonnet-5-5" }],
 } as const;
 
+// The host's Azure CLI, which a test signs out and back in; the real `az` never runs.
+const hostClaims = Buffer.from(JSON.stringify({ upn: "operator@contoso.com", tid: "tenant-1" })).toString("base64url");
+const host = { signedIn: true, state: undefined as AzureCliSignInState | undefined };
+const hostTokens = {
+  async getToken() {
+    if (!host.signedIn) {
+      host.state = { state: "unavailable", observedAt: Date.now(), code: "azure_cli_signed_out", message: "fixed" };
+      throw new AzureCliTokenError("azure_cli_signed_out", "fixed");
+    }
+    host.state = { state: "signed_in", observedAt: Date.now(), expiresOnTimestamp: Date.now() + 3_600_000 };
+    return `header.${hostClaims}.signature`;
+  },
+  forget: () => undefined,
+  signInState: () => host.state,
+};
+
 beforeAll(async () => {
+  setDefaultAzureCliTokenSourceForTests(hostTokens);
   home = await mkdtemp(path.join(os.tmpdir(), "azure-foundry-runtime-"));
   vi.stubEnv("PAPERCLIP_HOME", home);
   vi.stubEnv("PAPERCLIP_API_URL", "http://127.0.0.1:3100");
@@ -45,6 +64,7 @@ beforeAll(async () => {
   await db.insert(agents).values({ id: agentId, companyId, name: "Foundry agent", adapterType: "claude_local" });
 }, 90_000);
 afterAll(async () => {
+  setDefaultAzureCliTokenSourceForTests(undefined);
   resetFoundryRateLimits();
   await database?.cleanup();
   vi.unstubAllEnvs();
@@ -297,4 +317,45 @@ it("checks tool results with a Foundry connection's Claude deployment, billed to
     ["prompt_injection", "anthropic", "azure_foundry", "claude-haiku-5-5", "estimated"],
     ["prompt_injection", "anthropic", "azure_foundry", "claude-haiku-5-5", "estimated"],
   ]);
+}, 60_000);
+
+it("pauses runs and flags Foundry connections with the fix while the host's Azure CLI is signed out, and recovers after az login", async () => {
+  const hostCompanyId = randomUUID(), hostAgentId = randomUUID();
+  await db.insert(companies).values({ id: hostCompanyId, name: "Foundry host", issuePrefix: "FDH" });
+  await db.insert(companyMemberships).values({ companyId: hostCompanyId, principalId: owner, principalType: "user", status: "active", membershipRole: "owner" });
+  await db.insert(agents).values({ id: hostAgentId, companyId: hostCompanyId, name: "Host agent", adapterType: "claude_local" });
+  const service = aiConnectionService(db);
+  const saved = await service.save(hostCompanyId, owner, {
+    provider: "anthropic", method: "api_key", name: "Host Foundry", ownership: "shared", allAgents: true, agentIds: [], routing,
+  }, "");
+  const prepare = () => prepareManagedAiRuntime(db, {
+    companyId: hostCompanyId, agentId: hostAgentId, responsibleUserId: owner, adapterType: "claude_local", config: {},
+    binding: { provider: "anthropic", method: "api_key", mode: "shared", connectionId: saved.connectionId, grantId: saved.grantId },
+  });
+  const summary = async () => (await service.list(hostCompanyId, owner)).find(connection => connection.id === saved.connectionId)!;
+  const [row] = await db.select().from(toolConnections).where(eq(toolConnections.id, saved.connectionId));
+
+  host.signedIn = false;
+  // The run stops before anything starts, with the host's fix rather than a reconnect.
+  const failure = await prepare().then(() => null, (error: unknown) => error);
+  expect(isFoundryHostSignInFailure(failure)).toBe(true);
+  expect((failure as Error).message).toMatch(/Run az login there/);
+  expect(await summary()).toMatchObject({ status: "needs_attention", unavailableReason: expect.stringMatching(/Run az login there/) });
+  expect(withFoundryHostHealth(row!)).toMatchObject({ healthStatus: "error", healthMessage: expect.stringMatching(/Run az login there/) });
+  expect(await service.accountIdentity(hostCompanyId, owner, saved.connectionId)).toMatchObject({
+    status: "error", errorCode: "authentication_required", accountLabel: null, message: expect.stringMatching(/Run az login there/),
+  });
+  expect((await fetchCompanyQuotaWindows(db, hostCompanyId, owner)).find(result => result.source === "azure-foundry-rate-limits"))
+    .toMatchObject({ ok: false, errorFamily: "azure_cli_unavailable" });
+
+  host.signedIn = true;
+  // Checking the account notices the sign-in at once; the connection and its runs recover with no other change.
+  expect(await service.accountIdentity(hostCompanyId, owner, saved.connectionId)).toMatchObject({
+    status: "available", accountLabel: "operator@contoso.com", organizationLabel: "tenant-1",
+  });
+  expect(await summary()).toMatchObject({ status: "connected" });
+  expect((await summary()).unavailableReason).toBeUndefined();
+  expect(withFoundryHostHealth(row!)).toBe(row);
+  const runtime = await prepare();
+  await runtime.cleanup();
 }, 60_000);

@@ -1,3 +1,4 @@
+import { FOUNDRY_HOST_SIGN_IN_REASON } from "../foundry-host-sign-in.js";
 import type { IssueCommentMetadata, IssueCommentPresentation } from "@paperclipai/shared";
 import type { PluginWorkspaceOperationFailureReason } from "@paperclipai/plugin-sdk";
 import { ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE } from "../environment-provider-unavailable-error.js";
@@ -234,6 +235,15 @@ export function buildConfigurationIncompleteRecoveryNoticeSeed(
       title: "AI connection required",
       body: "Paperclip stopped before the agent started because this agent runs in a plugin-provided environment, which requires a managed AI connection. The task is blocked until the agent has one.",
       nextAction: "Choose an AI connection for this agent in Configuration, then retry the task.",
+      tone: "danger",
+    };
+  }
+  if (readNonEmptyStringField(configurationIncomplete, "reason") === FOUNDRY_HOST_SIGN_IN_REASON) {
+    return {
+      title: "Azure CLI sign-in needed on the Paperclip host",
+      body: "Paperclip stopped before the agent started because the Azure CLI on the Paperclip host could not issue an Azure AI Foundry token: "
+        + "its sign-in is missing or has expired. The agent's AI connection itself is unchanged.",
+      nextAction: "Run az login on the Paperclip host, then continue the task.",
       tone: "danger",
     };
   }

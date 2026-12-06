@@ -195,6 +195,7 @@ import {
   RETRY_FROM_SAVED_WORK_NEXT_ACTION,
   type StrandedRecoveryNoticeSeed,
 } from "./stranded-notice.js";
+import { FOUNDRY_HOST_SIGN_IN_REASON } from "../foundry-host-sign-in.js";
 import {
   RECOVERY_ORIGIN_KINDS,
   isStrandedIssueRecoveryOriginKind,
@@ -2878,6 +2879,8 @@ export function recoveryService(
                   : recoveryCause === "configuration_incomplete"
                     ? readConfigurationIncompletePayload(input.latestRun)?.reason === "workspace_base_ref_unresolved"
                       ? "The starting branch for this task's workspace was not found in the repository. Set a starting branch that exists, then press Retry."
+                      : readConfigurationIncompletePayload(input.latestRun)?.reason === FOUNDRY_HOST_SIGN_IN_REASON
+                      ? buildConfigurationIncompleteRecoveryNoticeSeed(readConfigurationIncompletePayload(input.latestRun)).nextAction!
                       : readConfigurationIncompletePayload(input.latestRun)?.reason === "ai_connection_unavailable"
                       ? "Reconnect the selected AI account or choose an available connection, then continue the task."
                       : readConfigurationIncompletePayload(input.latestRun)?.reason === RESTRICTED_WORKSPACE_SOURCE_REASON

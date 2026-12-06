@@ -12,6 +12,8 @@ import { companySkillService } from "../services/company-skills.js";
 import { skillVersionCachePaths, withSkillVersionCacheLock } from "../services/skill-version-cache.js";
 import { registerServerAdapter, unregisterServerAdapter, type AdapterExecutionContext } from "../adapters/index.js";
 import { HttpError } from "../errors.js";
+import { AzureCliTokenError } from "../services/azure-cli-token.js";
+import { foundryHostSignInFailure } from "../services/foundry-host-sign-in.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { subscribeCompanyLiveEvents } from "../services/live-events.js";
 import { getRunStartupStage } from "../services/run-startup-stage.js";
@@ -920,6 +922,17 @@ describePostgres("heartbeat execution configuration through adapter dispatch", (
     expect(finished).toMatchObject({ status: "cancelled", errorCode: "ai_connection_busy", resultJson: { executionRecovery: { kind: "ai_connection_wait", providerWorkStarted: false } }, contextSnapshot: { aiConnectionBusyDeferredWhileAssignee: true } });
     const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, f.agentId));
     expect(runs.filter(run => run.id !== finished.id)).toEqual([expect.objectContaining({ status: "scheduled_retry", scheduledRetryReason: "ai_connection_busy" })]);
+  });
+
+  it("pauses a run the host's Azure CLI cannot authenticate with its own fix, not as an AI account to reconnect", async () => {
+    const f = await seed(true);
+    vi.spyOn(aiRuntime, "prepareManagedAiRuntime").mockRejectedValueOnce(foundryHostSignInFailure(new AzureCliTokenError("azure_cli_signed_out", "fixed")));
+    const { finished, input } = await execute(f);
+    expect(input).toBeUndefined();
+    expect(finished).toMatchObject({ errorCode: "configuration_incomplete",
+      resultJson: { configurationIncomplete: { reason: "azure_cli_unavailable", agentId: f.agentId } } });
+    // Not an owned selection rejection: the same connection works again once the host signs in.
+    expect((finished.resultJson as { configurationIncomplete: Record<string, unknown> }).configurationIncomplete.selectionFailure).toBeUndefined();
   });
 
   it("snapshots only selected immutable skills and omits inaccessible optional assignments", async () => {

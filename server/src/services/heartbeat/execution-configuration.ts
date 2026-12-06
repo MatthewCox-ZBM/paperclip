@@ -16,6 +16,7 @@ import { AI_CONNECTION_BUSY_RETRY_REASON, extractWakeCommentIds, isNonAssigneeWo
 import { createAgentIdentityRedactor, secretEnvironmentValues } from "../agent-identity-redaction.js";
 import { agentIdentityService, supportsManagedAgentIdentity } from "../agent-identity.js";
 import { readAiConnectionConfigurationFailure, readAiCredentialAccessFailure } from "../ai-connection-configuration-failure.js";
+import { FOUNDRY_HOST_SIGN_IN_REASON, isFoundryHostSignInFailure } from "../foundry-host-sign-in.js";
 import { AI_AUTH_ENV_KEYS, isAiConnectionBusy, prepareManagedAiRuntime, stripAiAuthBindings } from "../ai-connection-runtime.js";
 import { getDefaultCloudTrialInferenceController } from "../cloud-trial-inference.js";
 import { isAgentUsingCloudTrialInference } from "@paperclipai/shared";
@@ -256,6 +257,13 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
             isNonAssigneeWorkspaceBusyRetry(run.scheduledRetryReason, parseObject(run.contextSnapshot)));
         await finalizeAiConnectionBusyDeferral(run, error, !authorizedNonAssigneeWake);
         return { prepared: false as const };
+      }
+      // The host's Azure CLI sign-in, not the connection, needs fixing: no request to connect an AI account.
+      if (isFoundryHostSignInFailure(error)) {
+        throw new ConfigurationIncompleteFailure(error.message, {
+          configurationIncomplete: { reason: FOUNDRY_HOST_SIGN_IN_REASON, companyId: agent.companyId, agentId: agent.id, responsibleUserId,
+            provider: aiBinding.provider, method: aiBinding.method },
+        });
       }
       if (responsibleUserId && issueId) {
         await connectionIntentService(db).request({ sub: agent.id, company_id: agent.companyId, run_id: run.id, responsible_user_id: responsibleUserId }, aiBinding.provider, { purpose: "ai" }).catch(() => {

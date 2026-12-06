@@ -17,6 +17,8 @@ import {
 } from "@paperclipai/shared";
 import { managedProviderRouting } from "./ai-provider-routing.js";
 import { issueFoundryProxyAccess } from "./foundry-inference-proxy.js";
+import { AzureCliTokenError, getDefaultAzureCliTokenSource, type AzureCliTokenSource } from "./azure-cli-token.js";
+import { foundryHostSignInFailure } from "./foundry-host-sign-in.js";
 import { aiConnectionService } from "./ai-connections.js";
 import { subscriptionService } from "./subscriptions.js";
 import { refreshSubscriptionConnection } from "./subscription-refresh.js";
@@ -242,6 +244,8 @@ export async function prepareManagedAiRuntime(
     config: Record<string, unknown>;
     /** The run's environment driver (local, ssh, sandbox, plugin); absent means this host. */
     executionDriver?: string | null;
+    /** Issues Azure AI Foundry tokens; the host's Azure CLI unless a test substitutes one. */
+    azureCliTokens?: AzureCliTokenSource;
   },
 ) {
   const configuredEnv =
@@ -307,6 +311,15 @@ export async function prepareManagedAiRuntime(
     const routedModel = routing?.kind === "azure_foundry" ? configuredModel.trim() || routing.models[0]?.id || "" : configuredModel;
     if (routing?.kind === "azure_foundry" && !routing.models.some((entry) => entry.id === routedModel))
       throw unprocessable("Choose one of the Azure AI Foundry connection's deployments as this agent's model", { code: "ai_connection_incompatible" });
+    // Start nothing the host cannot authenticate: an expired `az login` would otherwise surface only as the
+    // harness's retried 503s from the Foundry proxy. The token this fetches serves the run's first requests.
+    if (routing?.kind === "azure_foundry") {
+      try {
+        await (input.azureCliTokens ?? getDefaultAzureCliTokenSource()).getToken(routing.tenantId);
+      } catch (error) {
+        throw error instanceof AzureCliTokenError ? foundryHostSignInFailure(error) : error;
+      }
+    }
     const readFreshness = async () => {
       if (!credentialRef) return undefined;
       const [currentGrant] = await db.select({ refs: connectionGrants.credentialSecretRefs, status: connectionGrants.status })
