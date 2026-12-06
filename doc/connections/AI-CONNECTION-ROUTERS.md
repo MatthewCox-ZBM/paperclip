@@ -21,6 +21,9 @@ observations to `onRouteAiConnection`. The plugin proposes an opaque member ID;
 it cannot receive credentials or expand authorization. Pure round robin does
 not probe usage. Usage-aware selection has a shared 15-second probe budget,
 60-second freshness cache and ordinary grant/secret freshness invalidation.
+Azure AI Foundry members skip the cache: their usage is the Foundry proxy's own
+observations, read in memory without a provider call, and refills within
+seconds, so allocation and pool inspection read it afresh each time.
 Concurrent starts share an in-flight probe for the same grant and credential
 freshness. Each caller retains its selection deadline.
 

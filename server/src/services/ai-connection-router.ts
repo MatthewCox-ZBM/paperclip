@@ -15,6 +15,16 @@ import { resolvePaperclipRunnerProviderProfile, resolvePaperclipRunnerNativeProv
 
 const usageCache = new Map<string, { expires: number; value: AiConnectionUsage }>();
 const usageInFlight = new Map<string, Promise<AiConnectionUsage | undefined>>();
+
+/**
+ * Whether a member's usage comes from Paperclip's own observations rather than a provider's usage API: an Azure AI
+ * Foundry connection's limits are what the Foundry proxy saw on agents' requests. Reading them costs nothing and they
+ * refill within seconds, so they are never cached.
+ */
+function readsUsageLocally(routing: AiProviderRouting | undefined): boolean {
+  return routing?.kind === "azure_foundry";
+}
+
 const routedRuntimeKeys = new Set(["provider", "acpxAgent", "model", "modelReasoningEffort", "reasoningEffort", "effort", "variant"]);
 export function applyAiConnectionRouterTaskSettings(config: Record<string, unknown>, selection: AiConnectionRouterSelection) {
   return { ...Object.fromEntries(Object.entries(config).filter(([key]) => !routedRuntimeKeys.has(key))), ...selection.runtimeConfig };
@@ -144,13 +154,19 @@ export function aiConnectionRouterService(db: Db, workerManager?: PluginWorkerMa
     const pool = (await list(companyId)).find(pool => pool.id === poolId);
     if (!pool) throw notFound("Connection pool not found");
     const visible = await aiConnectionService(db).list(companyId, userId);
+    const routings = await memberRoutings(companyId, pool.members);
     const result: Record<string, { reason: string; checkedAt: string | null; usage?: AiConnectionUsage }> = {};
     for (const member of pool.members) {
       const account = visible.find(account => account.id === member.binding.connectionId && account.grantId === member.binding.grantId);
-      const key = account ? await usageCacheKey(member, companyId) : null;
-      const cached = key ? usageCache.get(key) : undefined;
-      const observation = cached && cached.expires > Date.now() ? cached.value : undefined;
-      result[member.id] = { reason: account?.status === "connected" ? "Eligible if agent access permits" : account?.status ?? "Not permitted", checkedAt: account && observation ? observation.checkedAt : null, ...(account && observation ? { usage: observation } : {}) };
+      // Inspection never calls a provider: it shows the observation allocations cached, or a Foundry member's own.
+      let observation: AiConnectionUsage | undefined;
+      if (account && readsUsageLocally(routings.get(member.binding.connectionId))) observation = await localUsage(member, companyId, userId);
+      else if (account) {
+        const key = await usageCacheKey(member, companyId);
+        const cached = key ? usageCache.get(key) : undefined;
+        observation = cached && cached.expires > Date.now() ? cached.value : undefined;
+      }
+      result[member.id] = { reason: account?.status === "connected" ? "Eligible if agent access permits" : account?.status ?? "Not permitted", checkedAt: observation?.checkedAt ?? null, ...(observation ? { usage: observation } : {}) };
     }
     return result;
   }
@@ -212,7 +228,16 @@ export function aiConnectionRouterService(db: Db, workerManager?: PluginWorkerMa
     const [secret] = ref ? await db.select({ version: companySecrets.latestVersion }).from(companySecrets).where(and(eq(companySecrets.companyId, companyId), eq(companySecrets.id, ref.secretId))) : [];
     return `${companyId}:${grant.id}:${ref?.secretId}:${secret?.version}:${grant.updatedAt.toISOString()}`;
   }
-  async function probe(member: AiConnectionPoolMember, companyId: string, userId: string, deadline: number) {
+  /** A Foundry member's usage, read from the proxy's observations in this process: no credential, no provider call. */
+  async function localUsage(member: AiConnectionPoolMember, companyId: string, userId: string) {
+    return aiConnectionService(db).probeUsage(companyId, userId, member.binding.connectionId, member.binding.grantId).catch(() => undefined);
+  }
+  /**
+   * A member's latest usage for an allocation. A provider's observation is cached for a minute, or until its earliest
+   * reset, so allocations do not call its usage API each time; a Foundry member's is read fresh every time.
+   */
+  async function probe(member: AiConnectionPoolMember, companyId: string, userId: string, deadline: number, routing: AiProviderRouting | undefined) {
+    if (readsUsageLocally(routing)) return localUsage(member, companyId, userId);
     const key = await usageCacheKey(member, companyId);
     if (!key) return undefined;
     const cached = usageCache.get(key);
@@ -301,7 +326,7 @@ export function aiConnectionRouterService(db: Db, workerManager?: PluginWorkerMa
       }
       if (pool.mode === "usage_aware" && input.userId) {
         // At most four provider calls at once; the shared deadline bounds the whole pool.
-        for (let i = 0; i < candidates.length && Date.now() < deadline; i += 4) await Promise.all(candidates.slice(i, i + 4).map(async (candidate) => { candidate.usage = await probe(candidate.member, input.companyId, input.userId!, deadline); }));
+        for (let i = 0; i < candidates.length && Date.now() < deadline; i += 4) await Promise.all(candidates.slice(i, i + 4).map(async (candidate) => { candidate.usage = await probe(candidate.member, input.companyId, input.userId!, deadline, routings.get(candidate.member.binding.connectionId)); }));
       }
       const authorizedPool = { ...pool, members: candidates.map((candidate) => candidate.member) };
       const result = await workerManager.call(plugin.id, "routeAiConnection", { companyId: input.companyId, pool: authorizedPool, memberOrder: pool.members.map((member) => member.id), agentId: input.agentId, taskKey: input.taskKey, lastMemberId: cursor.lastMemberId, cursorVersion: cursor.version, ...(pin ? { pinnedMemberId: pin.member.id } : {}), candidates, now: new Date().toISOString() }, 5000);

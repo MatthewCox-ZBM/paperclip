@@ -1090,9 +1090,12 @@ limit per observed deployment and unit, scoped to the deployment, with a
 60-second window and the same projection: used and remaining counts now, the
 reset time when the allowance is full again, and `limitReached` while nothing is
 left. Once the observed use has refilled, a limit reports only its size;
-deployments not used since the server started are left out. Connection pools in usage-aware mode
-read this result, but the router plugin that applies the threshold is not in
-this repository, so how a pool treats Foundry limits is not verified here.
+deployments not used since the server started are left out. Connection pools in
+usage-aware mode read this result afresh on every allocation, without the router's
+usage cache; the open connection pool router plugin
+(`packages/plugins/plugin-connection-pool-router`) applies the threshold, and
+`ai-connection-router.test.ts` covers a Foundry member skipped while out of
+tokens and chosen again once they refill.
 
 Decisions and prompt injection checks (2026-12-05): the server sends both itself
 with a token from the host's Azure CLI (`foundry-server-auth.ts`, shared with

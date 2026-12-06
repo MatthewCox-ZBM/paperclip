@@ -661,6 +661,12 @@ describe("Azure AI Foundry pool members", () => {
       // The waiting run says which member is full and why.
       expect((waiting as AiConnectionPoolExhausted).skippedNotes).toEqual(["Skipped Foundry: claude-sonnet-5-5 · tokens: limit reached."]);
       expect((waiting as Error).message).toContain("Skipped Foundry: claude-sonnet-5-5 · tokens: limit reached.");
+
+      // Half a minute later half the tokens are back, under the threshold: the pool reads the member's usage afresh,
+      // not from the observation the wait was decided on, and both allocation and inspection see it.
+      vi.setSystemTime(observedAt + 30_000);
+      expect((await routed.inspect(companyId, only.id, "alice"))[foundry.id]?.usage?.limits[0]).toMatchObject({ usedPercent: 50, limitReached: false });
+      expect((await routed.resolve({ companyId, poolId: only.id, agentId, userId: "alice", adapterType: "paperclip_runner", taskKey: "plugin-wait" })).memberId).toBe(foundry.id);
     } finally {
       vi.useRealTimers();
       resetFoundryRateLimits();
