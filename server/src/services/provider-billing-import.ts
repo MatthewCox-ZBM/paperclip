@@ -9,8 +9,9 @@ import {
   centsToUnits,
   usdToUnits,
   unitsToCents,
-  importProviderCostsSchema,
-  type ImportProviderCosts,
+  importOrganizationCostsSchema,
+  type ImportOrganizationCosts,
+  type ProviderCostImportResult,
 } from "@paperclipai/shared";
 import { secretService } from "./secrets.js";
 import { withAccountingTransaction } from "./accounting-transaction.js";
@@ -50,12 +51,23 @@ export interface DailyProviderCost {
   amountCents: string;
 }
 
+/** Who billed a cost report and for which of their accounts: its snapshots and finance events are keyed by both. */
+export interface ProviderBillingAccount {
+  provider: string;
+  accountId: string;
+}
+
 async function boundedJson(response: Response) {
   if (!response.ok || !response.body)
     throw unprocessable(
       "Provider billing is unavailable. Check the admin credential and selected account.",
     );
-  const reader = response.body.getReader();
+  return readBoundedJson(response.body);
+}
+
+/** A provider billing response's JSON, refused past 2 MB so a runaway report cannot exhaust memory. */
+export async function readBoundedJson(body: ReadableStream<Uint8Array>): Promise<unknown> {
+  const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
@@ -78,11 +90,11 @@ async function boundedJson(response: Response) {
 /** Complete every page before writing. Group only by project/workspace so a
  * provider's line-item changes cannot manufacture duplicate charges. */
 export async function fetchProviderDailyCosts(
-  input: ImportProviderCosts,
+  input: ImportOrganizationCosts,
   credential: string,
   fetcher = fetch,
 ): Promise<DailyProviderCost[]> {
-  const parsed = importProviderCostsSchema.parse(input);
+  const parsed = importOrganizationCostsSchema.parse(input);
   const from = Date.parse(parsed.from),
     to = Date.parse(parsed.to);
   const base = new URL(
@@ -216,14 +228,43 @@ export async function fetchProviderDailyCosts(
   throw unprocessable("Provider billing report exceeded the page limit.");
 }
 
+/**
+ * The revision of each stored day for these scopes, read before a report is fetched: applying the report fails if any
+ * changed meanwhile, so two concurrent imports cannot both record the same difference.
+ */
+export async function snapshotRevisions(
+  db: Db,
+  companyId: string,
+  account: ProviderBillingAccount,
+  scopeIds: string[],
+  period: { from: string; to: string },
+): Promise<Map<string, number>> {
+  // Compare database revisions, not application clocks: concurrent importers
+  // can run on different hosts or start in the same millisecond.
+  const snapshots = await db
+    .select()
+    .from(providerBillingSnapshots)
+    .where(
+      and(
+        eq(providerBillingSnapshots.companyId, companyId),
+        eq(providerBillingSnapshots.provider, account.provider),
+        eq(providerBillingSnapshots.accountId, account.accountId),
+        inArray(providerBillingSnapshots.scopeId, scopeIds),
+        gte(providerBillingSnapshots.day, period.from),
+        lt(providerBillingSnapshots.day, period.to),
+      ),
+    );
+  return new Map(snapshots.map((row) => [`${row.day}:${row.scopeId}`, row.revision]));
+}
+
 export async function importProviderDailyCosts(
   db: Db,
   companyId: string,
-  raw: ImportProviderCosts,
+  raw: ImportOrganizationCosts,
   actorId: string,
   fetcher = fetch,
 ) {
-  const input = importProviderCostsSchema.parse(raw);
+  const input = importOrganizationCostsSchema.parse(raw);
   const [secret] = await db
     .select()
     .from(companySecrets)
@@ -257,29 +298,13 @@ export async function importProviderDailyCosts(
       },
     },
   );
-  // Compare database revisions, not application clocks: concurrent importers
-  // can run on different hosts or start in the same millisecond.
-  const snapshots = await db
-    .select()
-    .from(providerBillingSnapshots)
-    .where(
-      and(
-        eq(providerBillingSnapshots.companyId, companyId),
-        eq(providerBillingSnapshots.provider, input.provider),
-        eq(providerBillingSnapshots.accountId, input.accountId),
-        inArray(providerBillingSnapshots.scopeId, input.scopeIds),
-        gte(providerBillingSnapshots.day, input.from),
-        lt(providerBillingSnapshots.day, input.to),
-      ),
-    );
-  const expectedRevisions = new Map(
-    snapshots.map((row) => [`${row.day}:${row.scopeId}`, row.revision]),
-  );
+  const account = { provider: input.provider, accountId: input.accountId };
+  const expectedRevisions = await snapshotRevisions(db, companyId, account, input.scopeIds, input);
   const daily = await fetchProviderDailyCosts(input, credential, fetcher);
   return applyProviderDailyCosts(
     db,
     companyId,
-    input,
+    account,
     daily,
     actorId,
     expectedRevisions,
@@ -289,18 +314,18 @@ export async function importProviderDailyCosts(
 export async function applyProviderDailyCosts(
   db: Db,
   companyId: string,
-  input: ImportProviderCosts,
+  account: ProviderBillingAccount,
   daily: DailyProviderCost[],
   actorId: string,
   expectedRevisions?: ReadonlyMap<string, number>,
-) {
+): Promise<ProviderCostImportResult> {
   return withAccountingTransaction(db, companyId, async (tx, publications) => {
     let eventsCreated = 0;
     for (const day of daily) {
       const where = and(
         eq(providerBillingSnapshots.companyId, companyId),
-        eq(providerBillingSnapshots.provider, input.provider),
-        eq(providerBillingSnapshots.accountId, input.accountId),
+        eq(providerBillingSnapshots.provider, account.provider),
+        eq(providerBillingSnapshots.accountId, account.accountId),
         eq(providerBillingSnapshots.scopeId, day.scopeId),
         eq(providerBillingSnapshots.day, day.day),
       );
@@ -335,8 +360,8 @@ export async function applyProviderDailyCosts(
             .insert(providerBillingSnapshots)
             .values({
               companyId,
-              provider: input.provider,
-              accountId: input.accountId,
+              provider: account.provider,
+              accountId: account.accountId,
               ...day,
               revision,
             })
@@ -348,20 +373,20 @@ export async function applyProviderDailyCosts(
         companyId,
         {
           idempotencyKey: `provider-report:${snapshot.id}:${revision}`,
-          biller: input.provider,
+          biller: account.provider,
           eventKind: "inference_charge",
           direction: delta < 0n ? "credit" : "debit",
           currency: "USD",
           amountCents: unitsToCents(delta < 0n ? -delta : delta),
           occurredAt: new Date(`${day.day}T00:00:00.000Z`),
           description:
-            `${input.provider} cost report · ${day.scopeId} · ${day.day}${revision > 1 ? " (correction)" : ""}`.slice(
+            `${account.provider} cost report · ${day.scopeId} · ${day.day}${revision > 1 ? " (correction)" : ""}`.slice(
               0,
               500,
             ),
           metadataJson: {
             source: "provider_cost_report",
-            accountId: input.accountId,
+            accountId: account.accountId,
             scopeId: day.scopeId,
             revision,
             totalCents: day.amountCents,

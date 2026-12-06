@@ -1140,6 +1140,32 @@ tokens alike: $0.042 per million when Foundry reports `microsoft-decision-1`, an
 otherwise the highest decision-model price, $0.05 (Decision 1.1, Data Zone).
 Amazon Bedrock's prices are not verified, so its usage stays unpriced.
 
+Azure cost import (2026-12-06): the provider cost import
+(`POST /api/companies/:companyId/accounting/provider-costs/import`, company
+owners and admins) also takes `{ provider: "azure_foundry", connectionId, from,
+to }` for up to 31
+completed UTC days. `azure-foundry-costs.ts` reads the
+resource with the host's Azure CLI sign-in through a separate Azure Resource
+Manager token source (`getAzureManagementTokenSource`), so a sign-in without
+billing access never changes a Foundry connection's health. Azure Resource Graph
+finds the resource from the custom subdomain in the connection's endpoint (only
+`*.services.ai.azure.com`, `*.cognitiveservices.azure.com` and
+`*.openai.azure.com` endpoints name one), and Cost Management's query API
+(`ActualCost`, daily, filtered to the resource ID and `ChargeType` Usage) returns
+each day's charges in USD; other currencies are refused, as for OpenAI and
+Anthropic. Days are stored under biller `azure_foundry`, the subscription, and the
+resource name, and recorded through the same snapshots as the other providers'
+reports: a later import of the same days records only the differences, as
+corrections, which picks up charges Azure settles late. The totals appear as
+**Provider API cost reports** on the Finance tab, never as spend or against a
+budget. Azure bills the resource as a whole and its billing lines name no
+deployment or caller (checked on 2026-12-06), so the import is every usage charge
+on the resource: exact for a resource only Paperclip uses, the resource's total
+for a shared one. The sign-in needs Reader on the resource and Cost Management
+Reader (or Reader) on its subscription. Verified on 2026-12-06 against an
+Enterprise Agreement subscription, where the daily totals matched Cost
+Management's own figures; other agreement types are not verified.
+
 Host sign-in (2026-12-05): Foundry connections depend on the Paperclip host's
 Azure CLI sign-in, which belongs to the host, not to any connection, so it is
 never stored on a row. A cached token keeps working after the sign-in itself

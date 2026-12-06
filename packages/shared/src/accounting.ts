@@ -50,7 +50,14 @@ export const adjustCostSchema = z.object({
 });
 export const repairAccountingSchema = z.object({ fingerprint: z.string().regex(/^[a-f0-9]{64}$/), reason: z.string().trim().min(1).max(1000) });
 export const retryAccountingSchema = z.object({ runId: z.string().uuid() });
-export const importProviderCostsSchema = z.object({
+/** Up to 31 completed UTC days; `to` is exclusive. */
+function completedUtcDays(input: { from: string; to: string }, ctx: z.RefinementCtx) {
+  const duration = Date.parse(input.to) - Date.parse(input.from);
+  if (duration <= 0 || duration > 31 * 86400000 || Date.parse(input.to) > Math.floor(Date.now() / 86400000) * 86400000)
+    ctx.addIssue({ code: "custom", message: "Choose up to 31 completed UTC days; the end date is exclusive." });
+}
+/** OpenAI or Anthropic: an organization's cost report, read with a company admin credential, for chosen projects or workspaces. */
+export const importOrganizationCostsSchema = z.object({
   provider: z.enum(["openai", "anthropic"]),
   secretId: z.string().uuid(),
   accountId: z.string().trim().min(1).max(150).regex(/^[a-zA-Z0-9_-]+$/),
@@ -58,13 +65,29 @@ export const importProviderCostsSchema = z.object({
   from: z.iso.date(),
   to: z.iso.date(),
 }).superRefine((input, ctx) => {
-  const duration = Date.parse(input.to) - Date.parse(input.from);
-  if (duration <= 0 || duration > 31 * 86400000 || Date.parse(input.to) > Math.floor(Date.now() / 86400000) * 86400000)
-    ctx.addIssue({ code: "custom", message: "Choose up to 31 completed UTC days; the end date is exclusive." });
+  completedUtcDays(input, ctx);
   if (new Set(input.scopeIds).size !== input.scopeIds.length)
     ctx.addIssue({ code: "custom", message: "Project/workspace identifiers must be unique." });
 });
+/**
+ * Azure AI Foundry: Azure's daily charges for the resource behind one of the company's Foundry connections, read with
+ * the Paperclip host's Azure CLI sign-in. Azure bills per resource, so this is every charge on that resource.
+ */
+export const importAzureFoundryCostsSchema = z.object({
+  provider: z.literal("azure_foundry"),
+  connectionId: z.string().uuid(),
+  from: z.iso.date(),
+  to: z.iso.date(),
+}).superRefine(completedUtcDays);
+export const importProviderCostsSchema = z.discriminatedUnion("provider", [importOrganizationCostsSchema, importAzureFoundryCostsSchema]);
 export type ImportProviderCosts = z.input<typeof importProviderCostsSchema>;
+export type ImportOrganizationCosts = z.input<typeof importOrganizationCostsSchema>;
+export type ImportAzureFoundryCosts = z.input<typeof importAzureFoundryCostsSchema>;
+/** What a provider cost import changed: the days it read, and the finance events it recorded for days whose total moved. */
+export interface ProviderCostImportResult {
+  daysRead: number;
+  eventsCreated: number;
+}
 export type ImportBillingInvoice = z.input<typeof importBillingInvoiceSchema>;
 export type AdjustCost = z.input<typeof adjustCostSchema>;
 export interface AccountingFinding {

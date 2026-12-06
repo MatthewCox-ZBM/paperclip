@@ -1,10 +1,11 @@
 import { importProviderDailyCosts } from "../services/provider-billing-import.js";
+import { importAzureFoundryDailyCosts } from "../services/azure-foundry-costs.js";
 import { subscriptionPriceSchema, mergeSubscriptionsSchema } from "@paperclipai/shared";
 import { subscriptionService } from "../services/subscriptions.js";
 import { subscriptionCostReport } from "../services/subscription-report.js";
 import { refreshCompanySubscriptions } from "../services/subscription-refresh.js";
 import { canManageAiConnections } from "./ai-connections.js";
-import { importProviderCostsSchema } from "@paperclipai/shared";
+import { importProviderCostsSchema, type ImportProviderCosts } from "@paperclipai/shared";
 import { accountingIntegrityService } from "../services/accounting-integrity.js";
 import { costDataQualityReport } from "../services/cost-data-quality.js";
 import { billingReconciliationService } from "../services/billing-reconciliation.js";
@@ -446,7 +447,9 @@ export function costRoutes(
   });
   router.post("/companies/:companyId/accounting/provider-costs/import", (req, _res, next) => {
     // Unlike ledger inspection, this operation discloses a stored credential
-    // to a provider. Ordinary company membership does not authorize that use.
+    // to a provider, or (for Azure AI Foundry) reads Azure billing with the
+    // Paperclip host's Azure CLI sign-in. Ordinary company membership does
+    // not authorize either.
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     assertBoard(req);
@@ -460,7 +463,13 @@ export function costRoutes(
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     assertBoard(req);
-    const result = await importProviderDailyCosts(db, companyId, req.body, getActorInfo(req).actorId);
+    const input = req.body as ImportProviderCosts;
+    const actorId = getActorInfo(req).actorId;
+    // Azure reports a Foundry connection's resource with the host's sign-in;
+    // OpenAI and Anthropic report an organization with a designated secret.
+    const result = input.provider === "azure_foundry"
+      ? await importAzureFoundryDailyCosts(db, companyId, input, actorId)
+      : await importProviderDailyCosts(db, companyId, input, actorId);
     res.json(result);
   });
 
