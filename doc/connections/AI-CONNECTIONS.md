@@ -1166,6 +1166,54 @@ Reader (or Reader) on its subscription. Verified on 2026-12-06 against an
 Enterprise Agreement subscription, where the daily totals matched Cost
 Management's own figures; other agreement types are not verified.
 
+Tools inside a run (2026-12-06): a program the agent starts during a run, such as
+the `browser-testing` CLI's typing and judgments, reaches Foundry through
+Paperclip's tools route, and each of its calls is recorded as a cost on the run.
+A run prepared with an ID on a Foundry connection receives three variables
+(`server/src/services/foundry-tools-access.ts`):
+
+- `PAPERCLIP_FOUNDRY_TOOLS_URL`, `<API URL>/api/internal/foundry-tools`. A tool
+  appends `/<its name>` and uses the result as its Foundry resource root.
+- `PAPERCLIP_FOUNDRY_TOOLS_TOKEN`, a per-run token: the run's connection selection,
+  as the harness token carries it, plus the run's ID, signed under its own key, so
+  neither route accepts the other's token.
+- `PAPERCLIP_FOUNDRY_RESOURCE`, the connection's real resource root, so a tool can
+  refuse a resource other than the one it was approved for.
+
+All three are in `AI_AUTH_ENV_KEYS`: an agent's own env cannot set them, they are
+blanked for runs that do not receive them, and they are redacted as secrets. The
+route (`server/src/services/foundry-tools-proxy.ts`) serves two paths below
+`/<tool>/`, where the name matches `^[a-z0-9][a-z0-9._-]{0,63}$`:
+`anthropic/v1/messages`, for one of the connection's Claude deployments, and
+`providers/microsoft/v1/systemone`, for its decision deployment. Each request is
+refused unless the run is `running` and belongs to the token's agent, and the
+run's connection selection, re-run, is still the token's connection and grant
+(the harness route's admission, cached 30 seconds). It forwards with the host's
+Entra token (`foundryServerAuth`, one renewal on a 401) and records the answer's
+rate limits, so the Quota card and usage-aware pools see tool traffic.
+
+An answer that reports usage (JSON, or `message_start` and `message_delta` in a
+stream) becomes one cost event with the run's `heartbeat_run_id`, the run's ledger
+scope (`usage_json.ledgerScope`: issue, project, billing code), biller
+`azure_foundry`, billing type `metered_api`, and `tool` set to the path's name.
+Claude calls record provider `anthropic`, counted as the Claude adapter counts
+them (input is uncached input plus cache writes; cache reads apart) and priced by
+`priceAnthropicReceipt`; decisions record provider `microsoft`, priced by
+`priceMicrosoftDecision`. Answers without usage, such as a 429, record nothing. A
+failed cost write is logged as `foundry_tools_cost_write_failed`, and the answer
+is still returned, because Foundry has already charged for it. The harness's own
+calls stay on the inference proxy, which records nothing: the run's usage receipt
+already counts them. Run receipt reconciliation reads only the run's `heartbeat:`
+keys, so tool events on the same run do not change it.
+
+`cost_events.tool` (migration `0520`) names the program inside a run that made the
+charged call. It is null for the harness's usage and for Paperclip's own service
+receipts; the `cost_events_tool_check` constraint and the service receipt schema
+refuse a tool there. An agent's own `POST /api/companies/:companyId/cost-events`
+may set it. A receipt without a tool keeps the hash it had before the column
+existed, so it still replays. **Costs** and the agent's cost panel show a tool's
+rows apart from the harness's, labelled "via <tool>".
+
 Host sign-in (2026-12-05): Foundry connections depend on the Paperclip host's
 Azure CLI sign-in, which belongs to the host, not to any connection, so it is
 never stored on a row. A cached token keeps working after the sign-in itself

@@ -1,8 +1,10 @@
 # Azure AI Foundry support in this fork: handoff notes
 
-Status (2026-12-06): built on branch `feature/azure-foundry-cli-credentials`, 49 commits on upstream `master`
-`fef137913`. Fork `master` was fast-forwarded to the same commit, `1e447a7cc`, and the branch was kept. The operator's
-local Paperclip runs this build: a git-ref managed install of `1e447a7ccb34` that reports version `0.3.1`.
+Status (2026-12-06): built on branch `feature/azure-foundry-cli-credentials`, 56 commits on upstream `master`
+`fef137913`. Fork `master` was fast-forwarded to `1e447a7cc`, and the branch was kept. The operator's local Paperclip
+runs that build: a git-ref managed install of `1e447a7ccb34` that reports version `0.3.1`. The seven later commits
+(these notes, then the cost of tools' Foundry calls, plan `doc/plans/2026-12-06-foundry-tool-cost-metering.md`) are
+local: not pushed, not on `master`, not installed.
 
 Read this before changing anything Foundry-related. Upstream calls nothing here a "plugin". The work is built-in
 Foundry support across `shared`, `server`, `ui` and `cli`, plus one plugin package: the connection pool router.
@@ -21,6 +23,7 @@ Foundry support across `shared`, `server`, `ui` and `cli`, plus one plugin packa
 | Prompt injection checks on a Foundry Claude deployment | Prompt injection settings | Live |
 | Foundry connections as connection pool members; usage-aware pools skip busy deployments, with skip reasons recorded | Connectors → AI connection pool | Live (experimental) |
 | Import Azure's daily charges for the whole Foundry resource as provider-reported costs | Costs → Finance → **Import Azure costs** | Live |
+| Foundry calls made by tools inside a run (browser-testing's typing and judgments) go through Paperclip and are recorded as costs on the run, naming the tool | Run environment; Costs and the agent's cost panel ("via <tool>") | Tests only; the npm-distros side is not built |
 
 ## 2. Architecture
 
@@ -153,6 +156,31 @@ Foundry support across `shared`, `server`, `ui` and `cli`, plus one plugin packa
 - Azure bills per resource and its billing lines name no deployment or caller, so a shared resource reports everyone's
   charges.
 
+### Tools inside a run (plan `doc/plans/2026-12-06-foundry-tool-cost-metering.md`)
+- `server/src/services/foundry-tools-access.ts`: `FOUNDRY_TOOLS_PROXY_PATH = /api/internal/foundry-tools`,
+  `FOUNDRY_TOOLS_ENV` (`PAPERCLIP_FOUNDRY_TOOLS_URL`, `PAPERCLIP_FOUNDRY_TOOLS_TOKEN`, `PAPERCLIP_FOUNDRY_RESOURCE`),
+  `issueFoundryToolsAccess`, `readFoundryToolsGrant`. The token (`pcfoundrytools_v1.`) is the harness grant plus
+  `runId`, signed with `foundryProxySigningKey(env, "tools")`.
+- `ai-connection-runtime.ts`: `prepareManagedAiRuntime` takes `runId`; with Foundry routing and a run it adds the three
+  variables. They are in `AI_AUTH_ENV_KEYS`. `heartbeat/execution-configuration.ts` passes `run.id`.
+- `server/src/services/foundry-tools-proxy.ts` (route `routes/foundry-tools.ts`, mounted in `app.ts` before
+  `actorMiddleware`):
+  - Paths `/<tool>/anthropic/v1/messages` (connection `models`) and `/<tool>/providers/microsoft/v1/systemone`
+    (`decisionDeployment`); `<tool>` matches `COST_EVENT_TOOL_PATTERN`.
+  - Refuses unless the run is `running` for the token's agent, then re-admits the selection
+    (`createFoundryProxyAdmission`, shared with the harness route).
+  - Forwards with `foundryServerAuth`; records rate limits; meters JSON and SSE answers (`AnthropicStreamUsage`).
+  - `foundryToolCharge`: Claude priced by `priceAnthropicReceipt`, decisions by `priceMicrosoftDecision`
+    (`microsoft-decision-pricing.ts`, also used by `decision-model-provider.ts`).
+  - Cost event: `heartbeatRunId`, ledger scope from `usage_json.ledgerScope`, biller `azure_foundry`, `tool`,
+    idempotency key `foundry-tools:<run>:<uuid>`. A failed write logs `foundry_tools_cost_write_failed` and still
+    returns the answer.
+- `cost_events.tool` (migration `0520_wise_supreme_intelligence.sql`, listed in `MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS`):
+  partial index `cost_events_company_tool_occurred_idx`, check `cost_events_tool_check` (agent usage only, pattern).
+  Shared `costEventFields.tool`; the service schema allows only null. `createCostEventInTransaction` hashes `tool` only
+  when set, so older receipts keep their hash. `byAgentModel` groups by `tool`; UI helpers `agentModelCostRowKey` and
+  `agentModelCostRowDetail` in `ui/src/lib/utils.ts`.
+
 ### UI touch points
 - `AiProviderSetup.tsx`: the Foundry fields are endpoint, Entra tenant and decision deployment. The deployment names
   field is passed as `extra` to `ConnectionAccessDefaults` and is hidden behind **Change** (bug; see section 7).
@@ -206,6 +234,9 @@ Run from `server/` with `pnpm exec vitest run <files>`, unless noted otherwise.
   - `foundry-decision-model.test.ts`, `fast-response-provider.test.ts`, `prompt-injection-provider.test.ts`;
   - `ai-provider-routing.test.ts`.
 - **Cost import:** `azure-foundry-costs.test.ts` (embedded Postgres), `provider-cost-import-routes.test.ts`.
+- **Tools inside a run:** `foundry-tools-proxy.test.ts` (one case on embedded Postgres), `cost-event-tool.test.ts`
+  (embedded Postgres), the tools case in `azure-foundry-runtime.test.ts`, `decision-model-provider.test.ts`; from `ui/`,
+  `src/lib/utils.agent-model-cost-row.test.ts`.
 - **Pools:** `ai-connection-router.test.ts`, which includes the plugin's own routing as the worker. For the plugin
   itself: `pnpm --filter @paperclipai/plugin-connection-pool-router test`.
 - **UI** (from `ui/`):
@@ -220,7 +251,8 @@ Run from `server/` with `pnpm exec vitest run <files>`, unless noted otherwise.
 - **Fake clocks:** tests that record a rate-limit reading freeze only `Date`
   (`vi.useFakeTimers({ toFake: ["Date"] })`), because readings refill from the moment they're recorded.
 - **Known failures that predate this work:**
-  - `ai-connections.test.ts` "requires sign-in after the receiver process dies…" is intermittent and passes alone;
+  - `ai-connections.test.ts` "requires sign-in after the receiver process dies…" is intermittent. On 2026-12-06 it
+    failed alone too, identically on the code before the tools work (`0d0bab5ff`);
   - `native-usage-delivery.integration.test.ts` needs cargo;
   - server `tsc` errors exist only where `@paperclipai/paperclip-runner` hasn't been built.
 
@@ -346,8 +378,20 @@ Run from `server/` with `pnpm exec vitest run <files>`, unless noted otherwise.
    - Azure Cost Management for billing types other than an Enterprise Agreement.
 9. **Decisions have no product callers yet.** Only the setup test calls the decision model, and there's no general
    HTTP decision endpoint.
-10. **Quota readings are lost on restart.** They're in-memory only, and requests from outside Paperclip aren't seen.
-    Burst limits shorter than a minute are unmeasured.
+10. **Quota readings are lost on restart.** They're in-memory only, and requests that bypass Paperclip aren't seen
+    (tools using the tools route are). Burst limits shorter than a minute are unmeasured.
+11. **Tools' Foundry costs: only Paperclip's side is built** (plan sections 4 and 5). Still to do:
+    - judgement-agent-tools `BROWSER_JUDGE_FOUNDRY_AUTH=token` with `BROWSER_JUDGE_FOUNDRY_TOKEN`, and http for loopback;
+    - browser-judge admitting `token` as keyless;
+    - browser-testing `providerEnv`: inside a Paperclip run (`PAPERCLIP_RUN_ID`), use the three variables, refuse when
+      they are absent or when the workspace resource differs from `PAPERCLIP_FOUNDRY_RESOURCE`; TypeSafe and
+      Anthropic-key providers are neither refused nor recorded (operator's decision);
+    - the QA charter (`builder-qa.md:104`), binding QA agents to the Foundry connection (item 5), and the typing
+      deployment in the connection's `models`.
+    Bind the agents before they get the new browser-testing, or their walks are refused.
+12. **Invoice matching by run is ambiguous for tool events.** `invoiceCostCandidates` (`billing-reconciliation.ts`)
+    matches an invoice line by run, biller and model and takes at most two rows; where the harness and a tool used the
+    same model on one run, both match. The Azure cost import is per day, not per run, so it is unaffected.
 
 ## 8. Conventions for future sessions
 - Keep the operator's resource name, tenant, subscription, resource group and email out of repo files; scan diffs

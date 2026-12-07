@@ -1,6 +1,22 @@
 # Cost of Foundry calls made by tools inside an agent run
 
-Status: proposed, 2026-12-06. Not built.
+Status, 2026-12-06: Paperclip's side (sections 2, 3 and 3.5) is built and tested, commits `a0b79d4eb` to
+`7e5a0e35e`; not pushed or installed. The npm-distros and paperclip-teams changes (sections 4 and 5) are not built.
+Behaviour as built is in [AI-CONNECTIONS.md](../connections/AI-CONNECTIONS.md), "Tools inside a run".
+
+Changed from the plan below while building:
+
+- The tools token, its issuing and reading, and the variable names are in
+  `server/src/services/foundry-tools-access.ts`, not `foundry-inference-proxy.ts`, so run preparation imports them
+  without importing the route and, through it, the cost service. The harness proxy's signing, grant parsing,
+  admission, token and body reading became exported helpers both routes use.
+- Migration `0520` follows the online-compatible rules in `doc/DATABASE.md`: the column is added `IF NOT EXISTS`, the
+  index is partial (`WHERE tool IS NOT NULL`) and built `CONCURRENTLY`, and the check is added `NOT VALID`, then
+  validated. The file is listed in `MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS`.
+- The service receipt schema refuses a tool (`tool: z.null().optional()`), so a service receipt naming one fails
+  validation with a 422 before the database check would.
+- The decision rate card moved from `decision-model-provider.ts` to `microsoft-decision-pricing.ts`
+  (`priceMicrosoftDecision`), used by both decision callers.
 
 Decided by the operator (2026-12-06):
 
