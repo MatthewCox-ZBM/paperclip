@@ -19,6 +19,7 @@ import type {
   IssueThreadInteraction,
   IssueAttachment,
   IssueDocument,
+  IssueWorkProduct,
   Agent,
   Goal,
   Approval,
@@ -124,6 +125,8 @@ export interface TestHarness {
     issueComments?: IssueComment[];
     issueInteractions?: IssueThreadInteraction[];
     issueAttachments?: Array<IssueAttachment & { contentBase64?: string }>;
+    /** Work products for `ctx.issues.workProducts.list` (pull requests, branches, ...). */
+    issueWorkProducts?: IssueWorkProduct[];
     approvals?: Approval[];
     agents?: Agent[];
     goals?: Goal[];
@@ -537,6 +540,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
   const attachmentContentById = new Map<string, string>();
   const approvals = new Map<string, Approval>();
   const issueDocuments = new Map<string, IssueDocument>();
+  const issueWorkProducts = new Map<string, IssueWorkProduct>();
   const agents = new Map<string, Agent>();
   const goals = new Map<string, Goal>();
   const accessMembers = new Map<string, PluginAccessMember>();
@@ -1950,6 +1954,17 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           contentBase64,
         };
       },
+      workProducts: {
+        async list(issueId, companyId) {
+          requireCapability(manifest, capabilitySet, "issues.read");
+          if (!isInCompany(issues.get(issueId), companyId)) return [];
+          // As the host: primary first, then the most recently updated.
+          return [...issueWorkProducts.values()]
+            .filter((product) => product.issueId === issueId && product.companyId === companyId)
+            .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary)
+              || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        },
+      },
       documents: {
         async list(issueId, companyId) {
           requireCapability(manifest, capabilitySet, "issue.documents.read");
@@ -2657,6 +2672,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       for (const row of input.companies ?? []) companies.set(row.id, row);
       for (const row of input.projects ?? []) projects.set(row.id, row);
       for (const row of input.projectInstanceSecrets ?? []) projectInstanceSecrets.set(JSON.stringify([row.companyId, row.projectId]), structuredClone(row.values));
+      for (const row of input.issueWorkProducts ?? []) issueWorkProducts.set(row.id, row);
       for (const row of input.issues ?? []) {
         issues.set(row.id, row);
         if (row.blockedBy) {

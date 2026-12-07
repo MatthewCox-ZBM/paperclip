@@ -278,6 +278,11 @@ export interface HostServices {
     delete(params: WorkerToHostMethods["issues.documents.delete"][0]): Promise<WorkerToHostMethods["issues.documents.delete"][1]>;
   };
 
+  /** Provides `issues.workProducts.list`. */
+  issueWorkProducts: {
+    list(params: WorkerToHostMethods["issues.workProducts.list"][0]): Promise<WorkerToHostMethods["issues.workProducts.list"][1]>;
+  };
+
   /** Provides `agents.list`, `agents.get`, `agents.pause`, `agents.resume`, `agents.invoke`. */
   agents: {
     list(params: WorkerToHostMethods["agents.list"][0]): Promise<WorkerToHostMethods["agents.list"][1]>;
@@ -501,6 +506,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
   // Issue Documents
   "issues.documents.list": "issue.documents.read",
   "issues.documents.get": "issue.documents.read",
+  "issues.workProducts.list": "issues.read",
   "issues.documents.upsert": "issue.documents.write",
   "issues.documents.delete": "issue.documents.write",
 
@@ -1032,6 +1038,10 @@ export function createHostClientHandlers(
     }),
     "issues.documents.upsert": gated("issues.documents.upsert", async (params) => {
       return services.issueDocuments.upsert(params);
+    }),
+    // Issue Work Products
+    "issues.workProducts.list": gated("issues.workProducts.list", async (params) => {
+      return services.issueWorkProducts.list(params);
     }),
     "issues.documents.delete": gated("issues.documents.delete", async (params) => {
       return services.issueDocuments.delete(params);
