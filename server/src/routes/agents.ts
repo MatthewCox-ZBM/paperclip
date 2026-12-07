@@ -5980,7 +5980,11 @@ export function agentRoutes(
       await assertAntigravityCandidateCoversEnvironment(existing.companyId, requestedAdapterType, nextAiConfig,
         hasOwn(patchData, "defaultEnvironmentId") ? patchData.defaultEnvironmentId as string | null : existing.defaultEnvironmentId);
     }
-    if (existing.runtimeConfig.aiConnection && requestedRuntimeConfig && !requestedRuntimeConfig.aiConnection
+    // `aiConnection: null` unbinds the agent: the key is dropped, and the current binding is not carried over.
+    const unbindsAiConnection = requestedRuntimeConfig !== null && hasOwn(requestedRuntimeConfig, "aiConnection")
+      && requestedRuntimeConfig.aiConnection === null;
+    if (unbindsAiConnection) delete requestedRuntimeConfig!.aiConnection;
+    if (existing.runtimeConfig.aiConnection && requestedRuntimeConfig && !unbindsAiConnection && !requestedRuntimeConfig.aiConnection
       && !isAgentSetupDraft(existing)) {
       const existingBinding = aiRuntimeConnectionBindingSchema.safeParse(existing.runtimeConfig.aiConnection).data;
       if (existingBinding && agentHarnessType(existing.adapterType, existing.adapterConfig) === agentHarnessType(requestedAdapterType, nextAiConfig)

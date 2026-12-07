@@ -87,6 +87,18 @@ describePostgres("agent configuration save latency", () => {
     expect(await db.select().from(activityLog).where(and(eq(activityLog.entityId, agent.id), eq(activityLog.action, "agent.updated")))).toHaveLength(1);
   });
 
+  it("unbinds the agent when an update sets aiConnection to null, and keeps the binding when the update leaves it out", async () => {
+    await db.update(agents).set({ runtimeConfig: { aiConnection: binding } }).where(eq(agents.id, agent.id));
+    const kept = await request(app).patch(`/api/agents/${agent.id}`).send({ runtimeConfig: {} });
+    expect(kept.status, JSON.stringify(kept.body)).toBe(200);
+    expect((await readAgent()).runtimeConfig.aiConnection).toEqual(binding);
+
+    const unbound = await request(app).patch(`/api/agents/${agent.id}`).send({ runtimeConfig: { aiConnection: null } });
+    expect(unbound.status, JSON.stringify(unbound.body)).toBe(200);
+    const after = await readAgent();
+    expect(after.runtimeConfig).not.toHaveProperty("aiConnection");
+  });
+
   it("saves model edits against an existing healthy account without a runtime probe", async () => {
     await db.update(agents).set({ runtimeConfig: { aiConnection: binding } }).where(eq(agents.id, agent.id));
     const response = await request(app).patch(`/api/agents/${agent.id}`).send({ adapterConfig: { model: "gpt-5.6-luna" } });
