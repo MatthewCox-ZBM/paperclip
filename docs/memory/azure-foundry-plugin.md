@@ -380,18 +380,23 @@ Run from `server/` with `pnpm exec vitest run <files>`, unless noted otherwise.
    HTTP decision endpoint.
 10. **Quota readings are lost on restart.** They're in-memory only, and requests that bypass Paperclip aren't seen
     (tools using the tools route are). Burst limits shorter than a minute are unmeasured.
-11. **Tools' Foundry costs: only Paperclip's side is built** (plan sections 4 and 5). Still to do:
-    - judgement-agent-tools `BROWSER_JUDGE_FOUNDRY_AUTH=token` with `BROWSER_JUDGE_FOUNDRY_TOKEN`, and http for loopback;
-    - browser-judge admitting `token` as keyless;
-    - browser-testing `providerEnv`: inside a Paperclip run (`PAPERCLIP_RUN_ID`), use the three variables, refuse when
-      they are absent or when the workspace resource differs from `PAPERCLIP_FOUNDRY_RESOURCE`; TypeSafe and
-      Anthropic-key providers are neither refused nor recorded (operator's decision);
+11. **Tools' Foundry costs: the npm-distros side is built but not released.** Branch
+    `feature/NOJIRA_foundry-paperclip-tools` in zimmerlibrary (worktree
+    `~/source/repos/zimmerlibrary.worktrees/NOJIRA_foundry-paperclip-tools`), commits `eb2ed6a5`..`54812855`, not pushed:
+    judgement-agent-tools `BROWSER_JUDGE_FOUNDRY_AUTH=token`, browser-judge keyless `token`, browser-testing routing and
+    refusals (`major` 4 -> 5), and `npm run test-pack -- --with <sibling>`. Verified on 2026-12-06 against a scratch
+    Paperclip instance and the real resource (walk outside a run, through the route with four cost events, refused
+    without the route, refused on another resource, 403 after the run ended). Still to do:
+    - publish judgement-agent-tools, then browser-judge on it, then move browser-testing's browser-judge pin to that build;
     - the QA charter (`builder-qa.md:104`), binding QA agents to the Foundry connection (item 5), and the typing
-      deployment in the connection's `models`.
+      deployment in the connection's `models` and `decision-model-1` as its `decisionDeployment`.
     Bind the agents before they get the new browser-testing, or their walks are refused.
 12. **Invoice matching by run is ambiguous for tool events.** `invoiceCostCandidates` (`billing-reconciliation.ts`)
     matches an invoice line by run, biller and model and takes at most two rows; where the harness and a tool used the
     same model on one run, both match. The Azure cost import is per day, not per run, so it is unaffected.
+13. **Foundry reports some Claude models by dated ID.** `claude-haiku-4-5` answers as `claude-haiku-4-5-20251001`, which no
+    rate card lists, so `priceAnthropicReceipt` uses the Haiku family maximum: the same price today, but its provenance says
+    a fallback was used. `claude-haiku-5-5` answers undated. A date-suffix rule in `normalizeAnthropicModelId` would fix it.
 
 ## 8. Conventions for future sessions
 - Keep the operator's resource name, tenant, subscription, resource group and email out of repo files; scan diffs
