@@ -104,6 +104,8 @@ import { cloudRoutes } from "./routes/cloud.js";
 import { cloudInferenceInternalProxyRoutes, cloudInferenceRoutes } from "./routes/cloud-inference.js";
 import { foundryInferenceProxyRoutes } from "./routes/foundry-inference.js";
 import { createFoundryInferenceProxy, FOUNDRY_INFERENCE_PROXY_PATH } from "./services/foundry-inference-proxy.js";
+import { foundryToolsProxyRoutes } from "./routes/foundry-tools.js";
+import { createFoundryToolsProxy, FOUNDRY_TOOLS_PROXY_PATH } from "./services/foundry-tools-proxy.js";
 import { onboardingTelemetryRoutes } from "./routes/onboarding-telemetry.js";
 import {
   createCloudTrialInferenceController,
@@ -689,6 +691,8 @@ export async function createApp(
   // Azure AI Foundry inference through this host's Azure CLI sign-in. Like the trial proxy, it is authenticated by a
   // per-run signed bearer and must sit before actorMiddleware, which would reject that bearer as an agent token.
   app.use(FOUNDRY_INFERENCE_PROXY_PATH, foundryInferenceProxyRoutes(createFoundryInferenceProxy({ db })));
+  // The same for the tools a run starts, with a per-run tools token; each call is recorded as a cost on the run.
+  app.use(FOUNDRY_TOOLS_PROXY_PATH, foundryToolsProxyRoutes(createFoundryToolsProxy({ db })));
   app.use(
     actorMiddleware(db, {
       deploymentMode: opts.deploymentMode,
