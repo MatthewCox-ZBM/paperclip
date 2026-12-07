@@ -10,7 +10,7 @@ import { PageSkeleton } from "../components/PageSkeleton";
 import { Button } from "@/components/ui/button";
 import { useDateRange, PRESET_KEYS, PRESET_LABELS } from "../hooks/useDateRange";
 import { queryKeys } from "../lib/queryKeys";
-import { billingTypeDisplayName, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
+import { agentModelCostRowDetail, agentModelCostRowKey, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
 
 export function agentCostRow(rows: readonly CostByAgent[] | undefined, agentId: string): CostByAgent | null {
   return rows?.find((row) => row.agentId === agentId) ?? null;
@@ -85,7 +85,7 @@ export function AgentCostsPanel({ agentId, agentName, companyId }: { agentId: st
                 {models.map((model) => {
                   const share = row.costCents > 0 ? Math.round((model.costCents / row.costCents) * 100) : 0;
                   return (
-                    <li key={`${model.provider}:${model.model}:${model.billingType}`} className="flex flex-col gap-2 px-4 py-3 text-sm sm:flex-row sm:items-start sm:justify-between">
+                    <li key={agentModelCostRowKey(model)} className="flex flex-col gap-2 px-4 py-3 text-sm sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0">
                         <div className="truncate text-foreground">
                           {providerDisplayName(model.provider)}
@@ -93,7 +93,7 @@ export function AgentCostsPanel({ agentId, agentName, companyId }: { agentId: st
                           <span className="font-mono">{model.model}</span>
                         </div>
                         <div className="truncate text-xs text-muted-foreground">
-                          {providerDisplayName(model.biller)} · {billingTypeDisplayName(model.billingType)}
+                          {agentModelCostRowDetail(model)}
                         </div>
                       </div>
                       <div className="text-right tabular-nums">

@@ -66,8 +66,12 @@ export async function createCostEventInTransaction(db: Db, companyId: string, da
   options: { deferBudgetEvaluation?: boolean } = {}) {
   const parsed = ((data.usageKind === "decision" || data.usageKind === "fast_response" || data.usageKind === "prompt_injection" || data.usageKind === "responsibility_summary") ? createServiceCostEventSchema : createCostEventSchema).safeParse({ ...data, occurredAt: data.occurredAt.toISOString() });
   if (!parsed.success) throw unprocessable("Invalid cost receipt", parsed.error.flatten());
+  const { tool, ...receipt } = parsed.data;
   const values = {
-    ...parsed.data,
+    ...receipt,
+    // Present only when set: the receipt fingerprint hashes a null field but omits an absent one, so a receipt that
+    // names no tool keeps the hash it had before the tool column existed and still replays.
+    ...(tool ? { tool } : {}),
     issueId: parsed.data.issueId ?? null,
     projectId: parsed.data.projectId ?? null,
     goalId: parsed.data.goalId ?? null,
@@ -602,6 +606,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           biller: costEvents.biller,
           billingType: costEvents.billingType,
           model: costEvents.model,
+          tool: costEvents.tool,
           eventCount: sql<number>`count(*)::int`,
           estimatedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'estimated')::int`,
           unpricedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'unpriced' and ${costEvents.billingType} <> 'subscription_included')::int`,
@@ -614,6 +619,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         .from(costEvents)
         .leftJoin(agents, eq(costEvents.agentId, agents.id))
         .where(and(...conditions))
+        // A tool's calls on the harness's own model stay a separate row from the harness's usage.
         .groupBy(
           costEvents.agentId,
           agents.name,
@@ -622,8 +628,9 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           costEvents.biller,
           costEvents.billingType,
           costEvents.model,
+          costEvents.tool,
         )
-        .orderBy(costEvents.provider, costEvents.biller, costEvents.billingType, costEvents.model);
+        .orderBy(costEvents.provider, costEvents.biller, costEvents.billingType, costEvents.model, costEvents.tool);
       return rows.map(row => {
         const appearance = row.agentId ? resolveAgentAppearance(row.agentAppearance, row.agentId) : null;
         return { ...row, agentAppearance: appearance, avatarUrl: appearance ? agentAvatarUrl(appearance, 512) : undefined };

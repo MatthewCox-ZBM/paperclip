@@ -1017,6 +1017,12 @@ export type BillingType = (typeof BILLING_TYPES)[number];
 export const COST_STATUSES = ["reported", "estimated", "unpriced"] as const;
 export type CostStatus = (typeof COST_STATUSES)[number];
 
+/**
+ * A cost event's `tool`: the program inside a run that made the charged call, such as `browser-testing`. The
+ * `cost_events_tool_check` constraint repeats this pattern in SQL.
+ */
+export const COST_EVENT_TOOL_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
 export const FINANCE_EVENT_KINDS = [
   "inference_charge",
   "platform_fee",

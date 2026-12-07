@@ -12,6 +12,8 @@ export interface CostEvent {
   projectId: string | null;
   goalId: string | null;
   heartbeatRunId: string | null;
+  /** The program inside the run that made the charged call; null for the harness's own usage and service receipts. */
+  tool: string | null;
   billingCode: string | null;
   idempotencyKey: string | null;
   provider: string;
@@ -182,6 +184,8 @@ export interface CostByAgentModel {
   biller: string;
   billingType: BillingType;
   model: string;
+  /** The program inside the run that made these calls; null for the harness's own usage. */
+  tool: string | null;
   /** Ledger events in this group and selected date range, not distinct runs. */
   eventCount: number;
   estimatedEventCount: number;

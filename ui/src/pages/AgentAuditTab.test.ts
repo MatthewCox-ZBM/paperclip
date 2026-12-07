@@ -40,6 +40,7 @@ function modelRow(agentId: string, model: string, costCents: number): CostByAgen
     biller: "anthropic",
     billingType: "metered_api",
     model,
+    tool: null,
     eventCount: 1,
     estimatedEventCount: 0,
     unpricedEventCount: 0,

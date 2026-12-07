@@ -146,6 +146,18 @@ export function billingTypeDisplayName(billingType: BillingType): string {
   return map[billingType];
 }
 
+/** A per-agent model cost row's identity: the grouping `costs/by-agent-model` returns one row for. */
+export function agentModelCostRowKey(row: { provider: string; biller: string; billingType: BillingType; model: string; tool: string | null }): string {
+  return [row.provider, row.biller, row.billingType, row.model, row.tool ?? ""].join(":");
+}
+
+/** The billing line under a per-agent model cost row: biller, billing type, and the tool that made the calls, if any. */
+export function agentModelCostRowDetail(row: { biller: string; billingType: BillingType; tool: string | null }): string {
+  const parts = [providerDisplayName(row.biller), billingTypeDisplayName(row.billingType)];
+  if (row.tool) parts.push(`via ${row.tool}`);
+  return parts.join(" · ");
+}
+
 export function quotaSourceDisplayName(source: string): string {
   const map: Record<string, string> = {
     "anthropic-oauth": "Anthropic OAuth",

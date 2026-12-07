@@ -20,6 +20,8 @@ export const costEvents = pgTable(
     projectId: uuid("project_id").references(() => projects.id),
     goalId: uuid("goal_id").references(() => goals.id),
     heartbeatRunId: uuid("heartbeat_run_id").references(() => heartbeatRuns.id),
+    /** The program inside the run that made the charged call (shared COST_EVENT_TOOL_PATTERN); null for the harness. */
+    tool: text("tool"),
     subscriptionId: uuid("subscription_id").references(() => aiSubscriptions.id),
     billingCode: text("billing_code"),
     idempotencyKey: text("idempotency_key"),
@@ -42,6 +44,10 @@ export const costEvents = pgTable(
   },
   (table) => ({
     usageKindCheck: check("cost_events_usage_kind_check", sql`${table.usageKind} in ('decision', 'fast_response', 'prompt_injection', 'responsibility_summary') or (${table.usageKind} = 'agent' and ${table.agentId} is not null)`),
+    // Only an agent's own usage names a tool; the pattern repeats the shared COST_EVENT_TOOL_PATTERN.
+    toolCheck: check("cost_events_tool_check", sql`${table.tool} is null or (${table.usageKind} = 'agent' and ${table.tool} ~ '^[a-z0-9][a-z0-9._-]{0,63}$')`),
+    companyToolOccurredIdx: index("cost_events_company_tool_occurred_idx").on(table.companyId, table.tool, table.occurredAt)
+      .where(sql`${table.tool} is not null`),
     receiptUniqueIdx: uniqueIndex("cost_events_company_receipt_idx").on(table.companyId, table.idempotencyKey),
     providerRequestIdx: index("cost_events_provider_request_idx").on(table.companyId, table.biller, table.providerRequestId),
     nonnegativeAmounts: check("cost_events_nonnegative_amounts", sql`${table.costCents} >= 0 and ${table.inputTokens} >= 0 and ${table.cachedInputTokens} >= 0 and ${table.outputTokens} >= 0`),

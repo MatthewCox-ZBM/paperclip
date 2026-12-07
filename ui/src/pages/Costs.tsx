@@ -45,7 +45,7 @@ import { useDateRange, PRESET_KEYS, PRESET_LABELS } from "../hooks/useDateRange"
 import { useHiddenSettings } from "../hooks/useHiddenSettings";
 import { retainQuotaWindows } from "../lib/quota-refresh";
 import { queryKeys } from "../lib/queryKeys";
-import { billingTypeDisplayName, cn, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
+import { agentModelCostRowDetail, agentModelCostRowKey, cn, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -862,7 +862,7 @@ export function Costs({
                                     const sharePct = row.costCents > 0 ? Math.round((modelRow.costCents / row.costCents) * 100) : 0;
                                     return (
                                       <div
-                                        key={`${modelRow.provider}:${modelRow.model}:${modelRow.billingType}`}
+                                        key={agentModelCostRowKey(modelRow)}
                                         className="flex flex-col gap-2 text-xs sm:flex-row sm:items-start sm:justify-between sm:gap-3"
                                       >
                                         <div className="min-w-0">
@@ -872,7 +872,7 @@ export function Costs({
                                             <span className="font-mono">{modelRow.model}</span>
                                           </div>
                                           <div className="truncate text-muted-foreground">
-                                            {providerDisplayName(modelRow.biller)} · {billingTypeDisplayName(modelRow.billingType)}
+                                            {agentModelCostRowDetail(modelRow)}
                                           </div>
                                         </div>
                                         <div className="text-right tabular-nums">

@@ -1,0 +1,5 @@
+-- paperclip:migration-compat online_compatible: adds the nullable cost_events.tool column, which the previous release never writes; builds its partial index CONCURRENTLY IF NOT EXISTS; adds the tool check NOT VALID, then validates it under SHARE UPDATE EXCLUSIVE (every existing row has a null tool). Every statement is idempotent for non-transactional execution.
+ALTER TABLE "cost_events" ADD COLUMN IF NOT EXISTS "tool" text;--> statement-breakpoint
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "cost_events_company_tool_occurred_idx" ON "cost_events" USING btree ("company_id","tool","occurred_at") WHERE "cost_events"."tool" is not null;--> statement-breakpoint
+ALTER TABLE "cost_events" DROP CONSTRAINT IF EXISTS "cost_events_tool_check", ADD CONSTRAINT "cost_events_tool_check" CHECK ("cost_events"."tool" is null or ("cost_events"."usage_kind" = 'agent' and "cost_events"."tool" ~ '^[a-z0-9][a-z0-9._-]{0,63}$')) NOT VALID;--> statement-breakpoint
+ALTER TABLE "cost_events" VALIDATE CONSTRAINT "cost_events_tool_check";

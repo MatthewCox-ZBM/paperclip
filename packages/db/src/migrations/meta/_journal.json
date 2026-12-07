@@ -3627,6 +3627,13 @@
       "when": 1796521863267,
       "tag": "0519_far_patriot",
       "breakpoints": true
+    },
+    {
+      "idx": 520,
+      "version": "7",
+      "when": 1796626908491,
+      "tag": "0520_wise_supreme_intelligence",
+      "breakpoints": true
     }
   ]
 }
