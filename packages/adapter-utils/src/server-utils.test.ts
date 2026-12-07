@@ -840,6 +840,38 @@ describe("runChildProcess", () => {
     expect(finishedAt - startedAt).toBeGreaterThanOrEqual(spawnDelayMs);
   });
 
+  it("unsets the AI variables a managed connection blanked, so neither the server's value nor an empty one reaches the child", async () => {
+    const original = { OPENAI_BASE_URL: process.env.OPENAI_BASE_URL, CLAUDE_CODE_USE_FOUNDRY: process.env.CLAUDE_CODE_USE_FOUNDRY };
+    process.env.OPENAI_BASE_URL = "https://inherited.example/v1";
+    process.env.CLAUDE_CODE_USE_FOUNDRY = "1";
+    try {
+      const result = await runChildProcess(
+        randomUUID(),
+        process.execPath,
+        ["-e", "process.stdout.write(JSON.stringify(process.env))"],
+        {
+          cwd: process.cwd(),
+          // A managed run blanks the AI variables it does not set; a variable outside that list keeps its empty value.
+          env: { OPENAI_BASE_URL: "", CLAUDE_CODE_USE_FOUNDRY: "", ANTHROPIC_BASE_URL: "http://127.0.0.1:3100/proxy", UNRELATED_SETTING: "" },
+          timeoutSec: 5,
+          graceSec: 1,
+          onLog: async () => {},
+        },
+      );
+      expect(result.exitCode).toBe(0);
+      const childEnv = JSON.parse(result.stdout) as Record<string, string | undefined>;
+      expect("OPENAI_BASE_URL" in childEnv).toBe(false);
+      expect("CLAUDE_CODE_USE_FOUNDRY" in childEnv).toBe(false);
+      expect(childEnv.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:3100/proxy");
+      expect(childEnv.UNRELATED_SETTING).toBe("");
+    } finally {
+      for (const [key, value] of Object.entries(original)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it("strips systemd service-manager vars (NOTIFY_SOCKET/LISTEN_FDS/LISTEN_PID/LISTEN_FDNAMES) from both inherited and caller-supplied env", async () => {
     const SERVICE_MANAGER_VARS = ["NOTIFY_SOCKET", "LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES"] as const;
     const originalValues: Record<string, string | undefined> = {};

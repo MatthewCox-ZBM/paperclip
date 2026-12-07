@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { CONNECTION_INTENT_AGENT_GUIDANCE } from "@paperclipai/shared";
 import { sanitizeRemoteExecutionEnv } from "./remote-execution-env.js";
+import { withoutMaskedAiEnv } from "./managed-ai-runtime-env.js";
 import {
   buildLocalProcessSandboxSpawnTarget,
   type LocalProcessSandboxOptions,
@@ -5021,6 +5022,10 @@ export async function runChildProcess(
     for (const key of SERVICE_MANAGER_VARS) {
       delete rawMerged[key];
     }
+
+    // A managed AI connection blanks the AI variables it does not set, so the server's own values never reach the
+    // agent. The merge above has applied that; now unset them, so tools see no setting rather than an empty one.
+    withoutMaskedAiEnv(rawMerged);
 
     const mergedEnv = ensurePathInEnv(rawMerged);
     if (opts.localProcessSandbox?.homeDir) {

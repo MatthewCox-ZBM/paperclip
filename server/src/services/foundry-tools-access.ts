@@ -1,5 +1,6 @@
 // What a run on an Azure AI Foundry connection receives so the tools it starts can reach Foundry through Paperclip
 // (services/foundry-tools-proxy.ts): the route's URL, a per-run tools token, and the connection's real resource root.
+import { FOUNDRY_TOOLS_ENV } from "@paperclipai/adapter-utils/managed-ai-runtime-env";
 import type { AiProviderRouting } from "@paperclipai/shared";
 import {
   foundryProxySigningKey,
@@ -13,16 +14,6 @@ import {
 /** Mounted before actor authentication: its bearer is a tools token, not an agent API key. */
 export const FOUNDRY_TOOLS_PROXY_PATH = "/api/internal/foundry-tools";
 const TOOLS_TOKEN_PREFIX = "pcfoundrytools_v1.";
-
-/** The run environment a tool reads. */
-export const FOUNDRY_TOOLS_ENV = {
-  /** The route's URL; a tool appends `/<its name>` and uses the result as its Foundry resource root. */
-  url: "PAPERCLIP_FOUNDRY_TOOLS_URL",
-  /** The run's tools token. A secret. */
-  token: "PAPERCLIP_FOUNDRY_TOOLS_TOKEN",
-  /** The connection's real resource root, so a tool can refuse a resource other than the one it was approved for. */
-  resource: "PAPERCLIP_FOUNDRY_RESOURCE",
-} as const;
 
 export interface FoundryToolsAccess {
   url: string;

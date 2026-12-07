@@ -17,7 +17,8 @@ import { createAgentIdentityRedactor, secretEnvironmentValues } from "../agent-i
 import { agentIdentityService, supportsManagedAgentIdentity } from "../agent-identity.js";
 import { readAiConnectionConfigurationFailure, readAiCredentialAccessFailure } from "../ai-connection-configuration-failure.js";
 import { FOUNDRY_HOST_SIGN_IN_REASON, isFoundryHostSignInFailure } from "../foundry-host-sign-in.js";
-import { AI_AUTH_ENV_KEYS, isAiConnectionBusy, prepareManagedAiRuntime, stripAiAuthBindings } from "../ai-connection-runtime.js";
+import { AI_AUTH_ENV_KEYS } from "@paperclipai/adapter-utils/managed-ai-runtime-env";
+import { isAiConnectionBusy, prepareManagedAiRuntime, stripAiAuthBindings } from "../ai-connection-runtime.js";
 import { getDefaultCloudTrialInferenceController } from "../cloud-trial-inference.js";
 import { isAgentUsingCloudTrialInference } from "@paperclipai/shared";
 import { managedAiSessionIdentityCompatible } from "../ai-connection-session.js";

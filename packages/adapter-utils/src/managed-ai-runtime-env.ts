@@ -1,5 +1,69 @@
 import path from "node:path";
 
+/** The variables a Foundry run's tools read to reach Azure AI Foundry through Paperclip (server foundry-tools-access). */
+export const FOUNDRY_TOOLS_ENV = {
+  /** The route's URL; a tool appends `/<its name>` and uses the result as its Foundry resource root. */
+  url: "PAPERCLIP_FOUNDRY_TOOLS_URL",
+  /** The run's tools token. A secret. */
+  token: "PAPERCLIP_FOUNDRY_TOOLS_TOKEN",
+  /** The connection's real resource root, so a tool can refuse a resource other than the one it was approved for. */
+  resource: "PAPERCLIP_FOUNDRY_RESOURCE",
+} as const;
+
+/**
+ * The credential, routing and config-location variables a managed AI connection owns. A managed run sets each one the
+ * connection does not project to `""`, so a value inherited from the Paperclip server's own environment (a service
+ * drop-in's `CLAUDE_CODE_USE_FOUNDRY=1`, say) cannot reach the agent; `runChildProcess` then removes those empty values
+ * after the merge (withoutMaskedAiEnv), so tools see them unset rather than empty.
+ */
+export const AI_AUTH_ENV_KEYS = [
+  "COPILOT_GITHUB_TOKEN",
+  "PAPERCLIP_AI_PROVIDER_KEY", "PAPERCLIP_AI_PROVIDER_URL", "PAPERCLIP_CODEX_PROVIDERS",
+  "PAPERCLIP_OPENROUTER_PROXY_URL", "PAPERCLIP_OPENROUTER_PROXY_TOKEN",
+  FOUNDRY_TOOLS_ENV.url, FOUNDRY_TOOLS_ENV.token, FOUNDRY_TOOLS_ENV.resource,
+  "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_USE_VERTEXAI",
+  "GEMINI_HOME", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_ACCESS_TOKEN", "PAPERCLIP_ACPX_ANTIGRAVITY_AUTH_JSON_SECRET",
+  "HERMES_HOME", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
+
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "OPENAI_API_KEY",
+  "CODEX_API_KEY",
+  "OPENROUTER_API_KEY",
+  "XAI_API_KEY",
+  "GROK_API_KEY",
+  "GROQ_API_KEY",
+  "OPENCODE_API_KEY",
+  "CODEX_HOME",
+  "GROK_HOME",
+  "CLAUDE_CONFIG_DIR",
+  "OPENCODE_AUTH_JSON",
+  "OPENCODE_CONFIG_CONTENT",
+  "OPENCODE_CONFIG",
+  "OPENCODE_CONFIG_DIR",
+  "PAPERCLIP_OPENCODE_PROVIDERS",
+  "PAPERCLIP_PI_PROVIDERS",
+  "ANTHROPIC_BASE_URL",
+  "OPENAI_BASE_URL",
+  "XAI_BASE_URL",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+] as const;
+
+/**
+ * Removes each AI_AUTH_ENV_KEYS variable whose value is `""` from a child process environment that has already been
+ * merged with the server's own. The empty value did its job in the merge, hiding the inherited one; unset, it also
+ * keeps tools that reject an empty setting working (the AI SDK's `@ai-sdk/openai` throws when imported with
+ * `OPENAI_BASE_URL=""`).
+ */
+export function withoutMaskedAiEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  for (const key of AI_AUTH_ENV_KEYS) if (env[key] === "") delete env[key];
+  return env;
+}
+
 export function managedAiHomeEnvironment(home: string): Record<string, string> {
   const providerHome = path.join(home, "provider");
   return {
