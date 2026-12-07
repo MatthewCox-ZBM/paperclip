@@ -105,7 +105,8 @@ import { cloudInferenceInternalProxyRoutes, cloudInferenceRoutes } from "./route
 import { foundryInferenceProxyRoutes } from "./routes/foundry-inference.js";
 import { createFoundryInferenceProxy, FOUNDRY_INFERENCE_PROXY_PATH } from "./services/foundry-inference-proxy.js";
 import { foundryToolsProxyRoutes } from "./routes/foundry-tools.js";
-import { createFoundryToolsProxy, FOUNDRY_TOOLS_PROXY_PATH } from "./services/foundry-tools-proxy.js";
+import { FOUNDRY_TOOLS_PROXY_PATH } from "./services/foundry-tools-access.js";
+import { createFoundryToolsProxy } from "./services/foundry-tools-proxy.js";
 import { onboardingTelemetryRoutes } from "./routes/onboarding-telemetry.js";
 import {
   createCloudTrialInferenceController,

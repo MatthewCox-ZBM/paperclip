@@ -17,14 +17,12 @@ import {
 } from "../services/foundry-inference-proxy.js";
 import { foundryQuotaWindows, resetFoundryRateLimits } from "../services/foundry-rate-limits.js";
 import {
-  createFoundryToolsProxy,
   FOUNDRY_TOOLS_PROXY_PATH,
   foundryToolsEnv,
   issueFoundryToolsAccess,
   readFoundryToolsGrant,
-  type FoundryToolCostEvent,
-  type FoundryToolsRun,
-} from "../services/foundry-tools-proxy.js";
+} from "../services/foundry-tools-access.js";
+import { createFoundryToolsProxy, type FoundryToolCostEvent, type FoundryToolsRun } from "../services/foundry-tools-proxy.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 const CONNECTION_ID = "11111111-1111-4111-8111-111111111111";

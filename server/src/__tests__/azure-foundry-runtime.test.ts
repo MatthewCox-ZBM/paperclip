@@ -7,10 +7,11 @@ import path from "node:path";
 import express from "express";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
-import { agents, companies, companyMemberships, costEvents, createDb, environments, toolConnections } from "@paperclipai/db";
+import { agents, companies, companyMemberships, costEvents, createDb, environments, heartbeatRuns, toolConnections } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "@paperclipai/db/test-embedded-postgres";
 import { DECISION_TEST_REQUEST } from "@paperclipai/shared";
 import { foundryInferenceProxyRoutes } from "../routes/foundry-inference.js";
+import { foundryToolsProxyRoutes } from "../routes/foundry-tools.js";
 import { AzureCliTokenError, setDefaultAzureCliTokenSourceForTests, type AzureCliSignInState } from "../services/azure-cli-token.js";
 import { isFoundryHostSignInFailure, withFoundryHostHealth } from "../services/foundry-host-sign-in.js";
 import { prepareManagedAiRuntime } from "../services/ai-connection-runtime.js";
@@ -23,6 +24,8 @@ import { runFastResponseProvider } from "../services/fast-response-provider.js";
 import { fastResponseService } from "../services/fast-responses.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { createFoundryInferenceProxy, FOUNDRY_INFERENCE_PROXY_PATH } from "../services/foundry-inference-proxy.js";
+import { FOUNDRY_TOOLS_PROXY_PATH, readFoundryToolsGrant } from "../services/foundry-tools-access.js";
+import { createFoundryToolsProxy } from "../services/foundry-tools-proxy.js";
 import { recordFoundryRateLimits, resetFoundryRateLimits } from "../services/foundry-rate-limits.js";
 import { fetchCompanyQuotaWindows } from "../services/quota-windows.js";
 
@@ -141,6 +144,64 @@ it("runs Claude through Paperclip's Foundry proxy with no stored key, and the pr
     expect((defaulted.config.env as Record<string, unknown>).ANTHROPIC_MODEL).toBe("claude-haiku-5-5");
   } finally {
     await defaulted.cleanup();
+  }
+}, 120_000);
+
+it("gives a run's tools the Foundry tools route, which records each call on the run and tool", async () => {
+  const service = aiConnectionService(db);
+  const saved = await service.save(companyId, owner, {
+    provider: "anthropic", method: "api_key", name: "Tools Foundry", ownership: "shared", allAgents: true, agentIds: [], routing,
+  }, "");
+  const binding = { provider: "anthropic", method: "api_key", mode: "shared", connectionId: saved.connectionId, grantId: saved.grantId } as const;
+  const prepare = { companyId, agentId, responsibleUserId: owner, adapterType: "claude_local", binding };
+  const runId = randomUUID();
+  await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "running", usageJson: { ledgerScope: { billingCode: "QA" } } });
+
+  // Without a run (a connection check, say) there is no tools route, and inherited values are blanked.
+  const unbound = await prepareManagedAiRuntime(db, { ...prepare, config: {} });
+  try {
+    const env = unbound.config.env as Record<string, unknown>;
+    expect([env.PAPERCLIP_FOUNDRY_TOOLS_URL, env.PAPERCLIP_FOUNDRY_TOOLS_TOKEN, env.PAPERCLIP_FOUNDRY_RESOURCE]).toEqual(["", "", ""]);
+  } finally {
+    await unbound.cleanup();
+  }
+
+  const runtime = await prepareManagedAiRuntime(db, { ...prepare, runId, config: {} });
+  try {
+    const env = runtime.config.env as Record<string, string>;
+    expect(env.PAPERCLIP_FOUNDRY_TOOLS_URL).toBe("http://127.0.0.1:3100/api/internal/foundry-tools");
+    expect(env.PAPERCLIP_FOUNDRY_RESOURCE).toBe("https://my-res.services.ai.azure.com");
+    expect(readFoundryToolsGrant(env.PAPERCLIP_FOUNDRY_TOOLS_TOKEN)).toMatchObject({ runId, grant: { agentId, connectionId: saved.connectionId } });
+
+    const upstream: string[] = [];
+    const app = express();
+    app.use(FOUNDRY_TOOLS_PROXY_PATH, foundryToolsProxyRoutes(createFoundryToolsProxy({
+      db,
+      tokens: { getToken: async () => "entra-token", forget: () => undefined },
+      fetchImpl: (async (url: string | URL | Request) => {
+        upstream.push(String(url));
+        return new Response(JSON.stringify({ id: "msg_tools", model: "claude-haiku-5-5", usage: { input_tokens: 40, output_tokens: 4 } }),
+          { status: 200, headers: { "content-type": "application/json" } });
+      }) as typeof fetch,
+    })));
+    const server: Server = app.listen(0, "127.0.0.1");
+    onTestFinished(() => { server.close(); });
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}${FOUNDRY_TOOLS_PROXY_PATH}`;
+    const response = await fetch(`${base}/browser-testing/anthropic/v1/messages`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.PAPERCLIP_FOUNDRY_TOOLS_TOKEN}`, "content-type": "application/json", "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 8, messages: [{ role: "user", content: "Type a surname." }] }),
+    });
+    expect(response.status).toBe(200);
+    expect(upstream).toEqual(["https://my-res.services.ai.azure.com/anthropic/v1/messages"]);
+    const [event] = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, runId));
+    expect(event).toMatchObject({
+      agentId, tool: "browser-testing", billingCode: "QA", provider: "anthropic", biller: "azure_foundry",
+      model: "claude-haiku-5-5", inputTokens: 40, outputTokens: 4, providerRequestId: "msg_tools",
+    });
+  } finally {
+    await runtime.cleanup();
   }
 }, 120_000);
 

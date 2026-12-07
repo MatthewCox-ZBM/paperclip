@@ -16,7 +16,8 @@ import {
   type AiConnectionBinding,
 } from "@paperclipai/shared";
 import { managedProviderRouting } from "./ai-provider-routing.js";
-import { issueFoundryProxyAccess } from "./foundry-inference-proxy.js";
+import { issueFoundryProxyAccess, type FoundryProxyGrant } from "./foundry-inference-proxy.js";
+import { FOUNDRY_TOOLS_ENV, foundryToolsEnv, issueFoundryToolsAccess } from "./foundry-tools-access.js";
 import { AzureCliTokenError, getDefaultAzureCliTokenSource, type AzureCliTokenSource } from "./azure-cli-token.js";
 import { foundryHostSignInFailure } from "./foundry-host-sign-in.js";
 import { aiConnectionService } from "./ai-connections.js";
@@ -57,6 +58,7 @@ export const AI_AUTH_ENV_KEYS = [
   "COPILOT_GITHUB_TOKEN",
   "PAPERCLIP_AI_PROVIDER_KEY", "PAPERCLIP_AI_PROVIDER_URL", "PAPERCLIP_CODEX_PROVIDERS",
   "PAPERCLIP_OPENROUTER_PROXY_URL", "PAPERCLIP_OPENROUTER_PROXY_TOKEN",
+  FOUNDRY_TOOLS_ENV.url, FOUNDRY_TOOLS_ENV.token, FOUNDRY_TOOLS_ENV.resource,
   "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_USE_VERTEXAI",
   "GEMINI_HOME", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_ACCESS_TOKEN", "PAPERCLIP_ACPX_ANTIGRAVITY_AUTH_JSON_SECRET",
   "HERMES_HOME", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
@@ -246,6 +248,8 @@ export async function prepareManagedAiRuntime(
     executionDriver?: string | null;
     /** Issues Azure AI Foundry tokens; the host's Azure CLI unless a test substitutes one. */
     azureCliTokens?: AzureCliTokenSource;
+    /** The heartbeat run being prepared. On an Azure AI Foundry connection, its tools receive the Foundry tools route. */
+    runId?: string;
   },
 ) {
   const configuredEnv =
@@ -422,7 +426,7 @@ export async function prepareManagedAiRuntime(
       }), { mode: 0o600 });
       if (antigravitySubscription) await writeFile(authFile, originalCredential, { mode: 0o600 });
     }
-    const foundryAccess = routing?.kind === "azure_foundry" ? issueFoundryProxyAccess({
+    const foundryGrant: FoundryProxyGrant | undefined = routing?.kind === "azure_foundry" ? {
       companyId: input.companyId,
       agentId: input.agentId,
       responsibleUserId: input.responsibleUserId,
@@ -434,13 +438,18 @@ export async function prepareManagedAiRuntime(
       allowUninstalledShared: input.allowUninstalledShared === true,
       connectionId: selection.connection.id,
       grantId: selection.grant.id,
-    }) : undefined;
+    } : undefined;
+    const foundryAccess = foundryGrant ? issueFoundryProxyAccess(foundryGrant) : undefined;
     const projected = routing
       ? managedProviderRouting(routing, harness, foundryAccess?.token ?? value, routing.kind === "azure_foundry" ? routedModel : configuredModel, foundryAccess)
       : undefined;
     if (projected) {
       const customHeaders = env.ANTHROPIC_CUSTOM_HEADERS ?? process.env.ANTHROPIC_CUSTOM_HEADERS;
       Object.assign(env, projected.env);
+      // A run's tools reach Foundry through their own route, whose calls are recorded on the run. Only a run has them.
+      if (foundryGrant && routing && input.runId) {
+        Object.assign(env, foundryToolsEnv(issueFoundryToolsAccess({ grant: foundryGrant, runId: input.runId, routing })));
+      }
       if (projected.env.ANTHROPIC_CUSTOM_HEADERS && customHeaders !== undefined) {
         // Preserve secret references until adapter resolution; the adapter merges
         // attribution after resolving them. Ordinary gateway headers survive too.
