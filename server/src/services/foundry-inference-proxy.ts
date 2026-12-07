@@ -73,11 +73,59 @@ function signingKey(env: NodeJS.ProcessEnv): Buffer {
   return processSigningKey;
 }
 
-/** Where runs reach this server: the API URL adapters already give runs. */
-function proxyBaseUrl(env: NodeJS.ProcessEnv): string {
+/**
+ * The key for one kind of Foundry proxy token. Harness tokens keep the key they always had; tools tokens use a key
+ * derived from it under their own label, so neither kind verifies as the other.
+ */
+export function foundryProxySigningKey(env: NodeJS.ProcessEnv, purpose: "harness" | "tools"): Buffer {
+  const harness = signingKey(env);
+  return purpose === "harness" ? harness : createHash("sha256").update("paperclip-foundry-tools-token-v1:").update(harness).digest();
+}
+
+/** `<the API URL runs already use><path>`: where runs reach this server. */
+export function foundryProxyUrl(env: NodeJS.ProcessEnv, path: string): string {
   const port = env.PAPERCLIP_LISTEN_PORT ?? env.PORT ?? "3100";
   const origin = env.PAPERCLIP_API_URL?.trim() || env.PAPERCLIP_RUNTIME_API_URL?.trim() || `http://127.0.0.1:${port}`;
-  return `${origin.replace(/\/+$/, "")}${FOUNDRY_INFERENCE_PROXY_PATH}`;
+  return `${origin.replace(/\/+$/, "")}${path}`;
+}
+
+/** `<prefix><base64url JSON>.<HMAC-SHA256 of that payload>`. */
+export function signFoundryProxyToken(prefix: string, key: Buffer, value: object): string {
+  const payload = Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+  return `${prefix}${payload}.${createHmac("sha256", key).update(payload).digest("base64url")}`;
+}
+
+/** The signed JSON object of a token with this prefix and key, or null when the token is anything else. */
+export function verifyFoundryProxyToken(token: string, prefix: string, key: Buffer): Record<string, unknown> | null {
+  if (!token.startsWith(prefix)) return null;
+  const [payload, signature, extra] = token.slice(prefix.length).split(".");
+  if (!payload || !signature || extra !== undefined) return null;
+  const expected = Buffer.from(createHmac("sha256", key).update(payload).digest("base64url"), "utf8");
+  const presented = Buffer.from(signature, "utf8");
+  if (expected.length !== presented.length || !timingSafeEqual(expected, presented)) return null;
+  try {
+    const value = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as unknown;
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A signed token's run selection, or null when a field is missing or malformed. */
+export function parseFoundryProxyGrant(value: Record<string, unknown>): FoundryProxyGrant | null {
+  const binding = aiConnectionBindingSchema.safeParse(value.binding);
+  const text = (key: string) => (typeof value[key] === "string" && value[key] ? value[key] as string : undefined);
+  const companyId = text("companyId"), agentId = text("agentId"), adapterType = text("adapterType");
+  const connectionId = text("connectionId"), grantId = text("grantId");
+  if (!binding.success || !companyId || !agentId || !adapterType || !connectionId || !grantId) return null;
+  return {
+    companyId, agentId, adapterType, connectionId, grantId, binding: binding.data,
+    responsibleUserId: text("responsibleUserId") ?? null,
+    runnerProvider: text("runnerProvider"),
+    acpxAgent: text("acpxAgent"),
+    allowUninstalledPersonal: value.allowUninstalledPersonal === true,
+    allowUninstalledShared: value.allowUninstalledShared === true,
+  };
 }
 
 /**
@@ -85,42 +133,21 @@ function proxyBaseUrl(env: NodeJS.ProcessEnv): string {
  * keeps working, and it grants nothing the selection itself does not: every request re-runs the selection.
  */
 export function issueFoundryProxyAccess(grant: FoundryProxyGrant, env: NodeJS.ProcessEnv = process.env): FoundryProxyAccess {
-  const payload = Buffer.from(JSON.stringify(grant), "utf8").toString("base64url");
-  const signature = createHmac("sha256", signingKey(env)).update(payload).digest("base64url");
-  return { baseUrl: proxyBaseUrl(env), token: `${TOKEN_PREFIX}${payload}.${signature}` };
+  return {
+    baseUrl: foundryProxyUrl(env, FOUNDRY_INFERENCE_PROXY_PATH),
+    token: signFoundryProxyToken(TOKEN_PREFIX, foundryProxySigningKey(env, "harness"), grant),
+  };
 }
 
 function readGrant(token: string, env: NodeJS.ProcessEnv): FoundryProxyGrant | null {
-  if (!token.startsWith(TOKEN_PREFIX)) return null;
-  const [payload, signature, extra] = token.slice(TOKEN_PREFIX.length).split(".");
-  if (!payload || !signature || extra !== undefined) return null;
-  const expected = Buffer.from(createHmac("sha256", signingKey(env)).update(payload).digest("base64url"), "utf8");
-  const presented = Buffer.from(signature, "utf8");
-  if (expected.length !== presented.length || !timingSafeEqual(expected, presented)) return null;
-  try {
-    const value = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Record<string, unknown>;
-    const binding = aiConnectionBindingSchema.safeParse(value.binding);
-    const text = (key: string) => (typeof value[key] === "string" && value[key] ? value[key] as string : undefined);
-    const companyId = text("companyId"), agentId = text("agentId"), adapterType = text("adapterType");
-    const connectionId = text("connectionId"), grantId = text("grantId");
-    if (!binding.success || !companyId || !agentId || !adapterType || !connectionId || !grantId) return null;
-    return {
-      companyId, agentId, adapterType, connectionId, grantId, binding: binding.data,
-      responsibleUserId: text("responsibleUserId") ?? null,
-      runnerProvider: text("runnerProvider"),
-      acpxAgent: text("acpxAgent"),
-      allowUninstalledPersonal: value.allowUninstalledPersonal === true,
-      allowUninstalledShared: value.allowUninstalledShared === true,
-    };
-  } catch {
-    return null;
-  }
+  const value = verifyFoundryProxyToken(token, TOKEN_PREFIX, foundryProxySigningKey(env, "harness"));
+  return value ? parseFoundryProxyGrant(value) : null;
 }
 
 type AnthropicErrorType = "authentication_error" | "permission_error" | "invalid_request_error" | "not_found_error" | "request_too_large" | "api_error";
 
-/** Errors in the Anthropic API's shape, so Claude Code reports them as the API's own. */
-function sendError(res: Response, status: number, type: AnthropicErrorType, message: string) {
+/** Errors in the Anthropic API's shape, so Claude Code and the Anthropic SDK report them as the API's own. */
+export function sendFoundryProxyError(res: Response, status: number, type: AnthropicErrorType, message: string) {
   if (res.headersSent) {
     res.end();
     return;
@@ -128,14 +155,15 @@ function sendError(res: Response, status: number, type: AnthropicErrorType, mess
   res.status(status).json({ type: "error", error: { type, message } });
 }
 
-function presentedToken(req: Request): string {
+/** The proxy token a request presents: a Bearer token, or the Anthropic SDK's `x-api-key`. */
+export function presentedFoundryProxyToken(req: Request): string {
   const authorization = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
   if (/^bearer\s+/i.test(authorization)) return authorization.replace(/^bearer\s+/i, "").trim();
   return typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"].trim() : "";
 }
 
 /** The request bytes: re-serialized when a body parser already ran, as the cloud-trial proxy does, else read. */
-async function readBody(req: Request): Promise<Buffer | "too_large"> {
+export async function readFoundryProxyBody(req: Request): Promise<Buffer | "too_large"> {
   if (req.body !== undefined && req.body !== null) {
     const serialized = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
     const body = Buffer.from(serialized, "utf8");
@@ -207,7 +235,7 @@ export interface FoundryInferenceProxyOptions {
 }
 
 /** The selection runtime preparation made, re-run with the same inputs and the same permission checks. */
-function serviceSelection(db: Db) {
+export function foundryProxyServiceSelection(db: Db) {
   return (grant: FoundryProxyGrant): Promise<FoundryProxySelection> => aiConnectionService(db).select({
     companyId: grant.companyId,
     userId: grant.responsibleUserId,
@@ -221,6 +249,30 @@ function serviceSelection(db: Db) {
   });
 }
 
+/**
+ * Re-admits a token's run selection: the selection, re-run now, must still be the token's Foundry connection and grant.
+ * A successful admission is reused for 30 s per token, so a burst of requests does not re-read every connection.
+ */
+export function createFoundryProxyAdmission(options: { select: (grant: FoundryProxyGrant) => Promise<FoundryProxySelection>; now: () => number }) {
+  const admissions = new Map<string, { routing: AiProviderRouting; until: number }>();
+  return async function admit(token: string, grant: FoundryProxyGrant): Promise<AiProviderRouting | null> {
+    const cached = admissions.get(token);
+    if (cached && cached.until > options.now()) return cached.routing;
+    let selection: FoundryProxySelection;
+    try {
+      selection = await options.select(grant);
+    } catch {
+      return null;
+    }
+    if (selection.connection.id !== grant.connectionId || selection.grant.id !== grant.grantId) return null;
+    const routing = aiConnectionMetadataSchema.safeParse(selection.connection.config.ai);
+    if (!routing.success || routing.data.routing?.kind !== "azure_foundry") return null;
+    if (admissions.size > 1_000) admissions.clear();
+    admissions.set(token, { routing: routing.data.routing, until: options.now() + ADMISSION_CACHE_MS });
+    return routing.data.routing;
+  };
+}
+
 export interface FoundryInferenceProxy {
   handle(req: Request, res: Response, subpath: string): Promise<void>;
 }
@@ -229,39 +281,23 @@ export function createFoundryInferenceProxy(options: FoundryInferenceProxyOption
   const env = options.env ?? process.env;
   const tokens = options.tokens ?? getDefaultAzureCliTokenSource();
   const fetchImpl = options.fetchImpl ?? fetch;
-  const now = options.now ?? Date.now;
-  const select = options.select ?? serviceSelection(options.db);
-  const admissions = new Map<string, { routing: AiProviderRouting; until: number }>();
-
-  /** The run's selection again, now: the connection must still be this Foundry connection and grant. */
-  async function admit(token: string, grant: FoundryProxyGrant): Promise<AiProviderRouting | null> {
-    const cached = admissions.get(token);
-    if (cached && cached.until > now()) return cached.routing;
-    let selection: FoundryProxySelection;
-    try {
-      selection = await select(grant);
-    } catch {
-      return null;
-    }
-    if (selection.connection.id !== grant.connectionId || selection.grant.id !== grant.grantId) return null;
-    const routing = aiConnectionMetadataSchema.safeParse(selection.connection.config.ai);
-    if (!routing.success || routing.data.routing?.kind !== "azure_foundry") return null;
-    if (admissions.size > 1_000) admissions.clear();
-    admissions.set(token, { routing: routing.data.routing, until: now() + ADMISSION_CACHE_MS });
-    return routing.data.routing;
-  }
+  const admit = createFoundryProxyAdmission({
+    select: options.select ?? foundryProxyServiceSelection(options.db),
+    now: options.now ?? Date.now,
+  });
+  const sendError = sendFoundryProxyError;
 
   return {
     async handle(req, res, subpath) {
       if ((req.method ?? "").toUpperCase() !== "POST") return sendError(res, 405, "invalid_request_error", "Only POST requests are supported.");
       if (!ALLOWED_SUBPATHS.has(subpath)) return sendError(res, 404, "not_found_error", "Only the Messages API is available through this proxy.");
-      const token = presentedToken(req);
+      const token = presentedFoundryProxyToken(req);
       const grant = token ? readGrant(token, env) : null;
       if (!token || !grant) return sendError(res, 401, "authentication_error", "Invalid Paperclip Foundry proxy token.");
       const routing = await admit(token, grant);
       if (!routing) return sendError(res, 403, "permission_error", "This agent can no longer use the selected Azure AI Foundry connection. Start a new run.");
 
-      const body = await readBody(req);
+      const body = await readFoundryProxyBody(req);
       if (body === "too_large") return sendError(res, 413, "request_too_large", "Request body too large.");
       let model: unknown;
       try {
