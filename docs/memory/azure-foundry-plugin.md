@@ -358,7 +358,13 @@ Run from `server/` with `pnpm exec vitest run <files>`, unless noted otherwise.
    empty, or move the field beside the endpoint.
 4. **The `ai_connection_incompatible` message doesn't name the offending variable.** Name it, for example
    `CLAUDE_CODE_USE_FOUNDRY`.
-5. **Agents are still configured through environment variables.** Convert each one: delete `CLAUDE_CODE_USE_FOUNDRY`
+5. **Agents are still configured through environment variables.** Binding them broke them on the installed build: the
+   HL7 team's bug report (O-912, O-913, 2026-12-07) found runs in a temporary home without their hooks, git identity,
+   SSH, plugins or transcripts, browser-judge walks failing on an empty `OPENAI_BASE_URL`, and no way to unbind through
+   `PATCH`. All 25 agents went back to environment routing. Fixed in the fork (`f750631fc`, `ac30b08e0`, `c2336c883`;
+   see AI-CONNECTIONS.md, "The agent's own home") and checked in a real bound `claude_local` run on a scratch instance:
+   real HOME, hooks refusing, git identity, no empty base URLs, a walk through the tools route, transcript kept, costs
+   recorded. Deploy those commits before binding any agent. Then convert each one: delete `CLAUDE_CODE_USE_FOUNDRY`
    and `ANTHROPIC_FOUNDRY_BASE_URL` from its env, then bind it to the company's Foundry connection.
    - Keep `ANTHROPIC_DEFAULT_*_MODEL`.
    - In `paperclip-teams`, `teamkit` gives new agents `hl7/config/env-bindings.json` (with those variables) and no

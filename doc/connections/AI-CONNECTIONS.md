@@ -1166,6 +1166,32 @@ Reader (or Reader) on its subscription. Verified on 2026-12-06 against an
 Enterprise Agreement subscription, where the daily totals matched Cost
 Management's own figures; other agreement types are not verified.
 
+The agent's own home (2026-12-07): a managed connection normally runs the agent in a
+private temporary home, and Claude Code with `--setting-sources user`, so a stored
+credential stays out of the agent's files. A connection that stores no credential
+(Azure AI Foundry through the host's Azure CLI sign-in, or an unauthenticated
+endpoint) has nothing to keep private, so a `claude_local` run on one keeps the
+agent's own home (`claudeRunKeepsAgentHome`, `managedRunKeepsAgentHome`):
+
+- HOME, `XDG_*` and `CLAUDE_CONFIG_DIR` are not moved, blanked or removed; Claude
+  Code uses the agent's own config and loads the user's, the project's and the local
+  settings, hooks included. Git identity, SSH keys, `az`, `gh`, plugins, skills,
+  memory and transcripts work as they do for an agent with no connection.
+- In exchange, before the run starts, the user settings (`CLAUDE_CONFIG_DIR`, else
+  `~/.claude`) and every `.claude/settings.json` and `settings.local.json` from the
+  run's folder up are checked: one that names `apiKeyHelper`, `ANTHROPIC_*` keys or
+  routes, or `CLAUDE_CODE_USE_*` refuses the run (`ai_connection_incompatible`,
+  `assertClaudeSettingsKeepManagedRoute`), so the connection's route stays the only one.
+
+Every managed run still sets the AI variables its connection does not use to `""`,
+which hides the Paperclip server's own values (a service drop-in's
+`CLAUDE_CODE_USE_FOUNDRY=1`, say); `runChildProcess` then removes those empty values
+after merging, so the agent and its tools see them unset. An empty `OPENAI_BASE_URL`
+made `@ai-sdk/openai` throw on import, which stopped every browser-judge walk.
+
+An agent update with `runtimeConfig.aiConnection: null` unbinds the agent; leaving
+`aiConnection` out keeps the current binding, as before.
+
 Tools inside a run (2026-12-06): a program the agent starts during a run, such as
 the `browser-testing` CLI's typing and judgments, reaches Foundry through
 Paperclip's tools route, and each of its calls is recorded as a cost on the run.
