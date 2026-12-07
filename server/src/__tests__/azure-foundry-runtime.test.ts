@@ -147,6 +147,29 @@ it("runs Claude through Paperclip's Foundry proxy with no stored key, and the pr
   }
 }, 120_000);
 
+it("keeps the agent's own home and Claude config on a Foundry connection, which stores no credential", async () => {
+  const service = aiConnectionService(db);
+  const saved = await service.save(companyId, owner, {
+    provider: "anthropic", method: "api_key", name: "Home Foundry", ownership: "shared", allAgents: true, agentIds: [], routing,
+  }, "");
+  const binding = { provider: "anthropic", method: "api_key", mode: "shared", connectionId: saved.connectionId, grantId: saved.grantId } as const;
+  const runtime = await prepareManagedAiRuntime(db, {
+    companyId, agentId, responsibleUserId: owner, adapterType: "claude_local", binding,
+    config: { env: { CLAUDE_CONFIG_DIR: "/agents/qa/claude" } },
+  });
+  try {
+    const env = runtime.config.env as Record<string, unknown>;
+    // Nothing moves the run's home or config: HOME and XDG_* are inherited, and the agent's own CLAUDE_CONFIG_DIR stays.
+    for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CODEX_HOME", "GROK_HOME", "HERMES_HOME"]) expect(key in env).toBe(false);
+    expect(env.CLAUDE_CONFIG_DIR).toBe("/agents/qa/claude");
+    // Other providers' routes are still masked, and the connection's own route is set.
+    expect(env.OPENAI_BASE_URL).toBe("");
+    expect(env.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:3100/api/internal/foundry-inference");
+  } finally {
+    await runtime.cleanup();
+  }
+}, 120_000);
+
 it("gives a run's tools the Foundry tools route, which records each call on the run and tool", async () => {
   const service = aiConnectionService(db);
   const saved = await service.save(companyId, owner, {

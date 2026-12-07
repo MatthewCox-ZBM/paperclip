@@ -326,6 +326,8 @@ import { awaitFailedChatRetrySourceStop } from "./chat-channels/failed-chat-retr
 import {
   prepareManagedAiRuntime,
   assertManagedAiProjectAuth,
+  assertClaudeSettingsKeepManagedRoute,
+  managedRunKeepsAgentHome,
 } from "./ai-connection-runtime.js";
 import { aiConnectionBindingSchema, aiRuntimeConnectionBindingSchema, type AiConnectionRouterSelection } from "@paperclipai/shared";
 import { aiConnectionRouterService, AiConnectionPoolExhausted, applyAiConnectionRouterTaskSettings } from "./ai-connection-router.js";
@@ -3135,6 +3137,12 @@ export function heartbeatService(
           await assertManagedAiProjectAuth({ ...resolvedConfig, cwd: executionWorkspace.cwd }, aiBinding.provider, executionTarget, {
             deferRunnerTaskCapabilityCheck: agent.adapterType === "paperclip_runner" && !runOptions.nativeRestartRecovery,
           });
+          // A run that keeps the agent's own home loads its user, project and local Claude settings too.
+          if (managedRunKeepsAgentHome(agent.adapterType, resolvedConfig, resolvedConfig.managedAiRouting)) {
+            const runEnv = Object.fromEntries(Object.entries(parseObject(resolvedConfig.env))
+              .filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+            await assertClaudeSettingsKeepManagedRoute(executionWorkspace.cwd, { ...process.env, ...runEnv });
+          }
         } catch (error) {
           throw classifyManagedProjectAuthFailure(error, agent.id);
         }

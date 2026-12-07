@@ -111,3 +111,38 @@ describe("managed AI project authentication", () => {
     expect((await execute.mock.results[0].value).exitCode).toBe(42);
   });
 });
+
+describe("a managed Claude run that keeps the agent's own home", () => {
+  it("keeps it only for claude_local on a connection that stores no credential", async () => {
+    const { managedRunKeepsAgentHome } = await import("../services/ai-connection-runtime.js");
+    const foundry = { kind: "azure_foundry", protocol: "messages", auth: "azure_cli", baseUrl: "https://my-res.services.ai.azure.com", models: [{ id: "claude-haiku-5-5" }] };
+    expect(managedRunKeepsAgentHome("claude_local", {}, foundry)).toBe(true);
+    expect(managedRunKeepsAgentHome("claude_local", {}, { ...foundry, kind: "openai_compatible", auth: "none" })).toBe(true);
+    // A stored credential keeps the private home that holds it; other harnesses keep theirs, whose config lives there.
+    expect(managedRunKeepsAgentHome("claude_local", {}, { ...foundry, kind: "anthropic_compatible", auth: "api_key" })).toBe(false);
+    expect(managedRunKeepsAgentHome("claude_local", {}, undefined)).toBe(false);
+    expect(managedRunKeepsAgentHome("codex_local", {}, foundry)).toBe(false);
+  });
+
+  it("accepts settings that name no credential or route, such as hooks, and refuses any that do, in the project or the user's config", async () => {
+    const { assertClaudeSettingsKeepManagedRoute } = await import("../services/ai-connection-runtime.js");
+    const home = path.join(root, "home");
+    const env = { HOME: home };
+    await configFile(".claude/settings.json", JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "/opt/guard.py" }] }] } }), cwd);
+    await configFile(".claude/settings.json", JSON.stringify({ env: { CLAUDE_CODE_PLUGIN_DIRS: "/opt/plugins" } }), home);
+    await expect(assertClaudeSettingsKeepManagedRoute(cwd, env)).resolves.toBeUndefined();
+
+    for (const [key, directory] of [["CLAUDE_CODE_USE_FOUNDRY", cwd], ["ANTHROPIC_BASE_URL", path.join(root, "project")], ["apiKeyHelper", home]] as const) {
+      const file = await configFile(`.claude/${directory === home ? "settings.json" : "settings.local.json"}`, JSON.stringify({ env: { [key]: "1" } }), directory);
+      await expect(assertClaudeSettingsKeepManagedRoute(cwd, env)).rejects.toMatchObject({
+        status: 422, details: { code: "ai_connection_incompatible" }, message: expect.stringContaining(file),
+      });
+      await rm(file);
+      if (directory === home) await configFile(".claude/settings.json", "{}", home);
+    }
+    // An agent's own CLAUDE_CONFIG_DIR is the user config that is checked.
+    const own = path.join(root, "own-claude");
+    await configFile("settings.json", JSON.stringify({ env: { ANTHROPIC_FOUNDRY_BASE_URL: "https://x" } }), own);
+    await expect(assertClaudeSettingsKeepManagedRoute(cwd, { ...env, CLAUDE_CONFIG_DIR: own })).rejects.toMatchObject({ status: 422 });
+  });
+});

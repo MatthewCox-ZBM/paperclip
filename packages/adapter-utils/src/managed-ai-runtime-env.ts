@@ -1,4 +1,5 @@
 import path from "node:path";
+import { aiRoutingStoresCredential, type AiProviderRouting } from "@paperclipai/shared";
 
 /** The variables a Foundry run's tools read to reach Azure AI Foundry through Paperclip (server foundry-tools-access). */
 export const FOUNDRY_TOOLS_ENV = {
@@ -75,6 +76,20 @@ export function managedAiHomeEnvironment(home: string): Record<string, string> {
     CLAUDE_CONFIG_DIR: providerHome,
     HERMES_HOME: providerHome,
   };
+}
+
+/** The variables managedAiHomeEnvironment sets: where a run's home and each harness's config live. */
+export const MANAGED_AI_HOME_ENV_KEYS: readonly string[] = Object.freeze(Object.keys(managedAiHomeEnvironment("/")));
+
+/**
+ * Whether a claude_local run on a managed connection keeps the agent's own home, Claude config and settings. True when
+ * the connection stores no credential: Azure AI Foundry through the host's Azure CLI sign-in, or an unauthenticated
+ * endpoint. Its routing reaches Claude Code through environment variables alone, so a private home would protect
+ * nothing, while the agent's own one holds its hooks, git and SSH identity, plugins, memory and transcripts. Other
+ * connections keep the private home, which holds their credential.
+ */
+export function claudeRunKeepsAgentHome(routing: unknown): boolean {
+  return Boolean(routing) && typeof routing === "object" && !aiRoutingStoresCredential(routing as Pick<AiProviderRouting, "auth">);
 }
 
 /** Only the server-created credential home is volatile; retain all other config. */

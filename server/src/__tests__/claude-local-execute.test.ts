@@ -446,6 +446,45 @@ describe("claude execute", () => {
     }
   });
 
+  it.each([
+    ["a connection that stores no credential keeps the agent's settings", { kind: "azure_foundry", protocol: "messages", auth: "azure_cli", baseUrl: "https://my-res.services.ai.azure.com", models: [{ id: "claude-haiku-5-5" }] }, false],
+    ["a connection that stores a credential keeps its private settings", { kind: "anthropic_compatible", protocol: "messages", auth: "api_key", baseUrl: "https://gateway.example", models: [{ id: "claude-haiku-5-5" }] }, true],
+  ])("on a managed connection, %s", async (_label, routing, privateSettings) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-claude-managed-home-"));
+    const { workspace, commandPath, capturePath, restore } = await setupExecuteEnv(root);
+    const privateConfigDir = path.join(root, "private-home", "provider");
+    await fs.mkdir(privateConfigDir, { recursive: true });
+    try {
+      await execute({
+        runId: `run-managed-home-${privateSettings}`,
+        agent: { id: "agent-1", companyId: "company-1", name: "Claude", adapterType: "claude_local", adapterConfig: {} },
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+        config: {
+          engine: "cli", command: commandPath, cwd: workspace,
+          // Run preparation sets a private CLAUDE_CONFIG_DIR only for a connection that stores a credential.
+          env: { PAPERCLIP_TEST_CAPTURE_PATH: capturePath, ...(privateSettings ? { CLAUDE_CONFIG_DIR: privateConfigDir } : {}) },
+          managedAiConnection: { identity: "grant:user:generation", sessionIdentity: "grant:user:session" },
+          managedAiRouting: routing,
+        },
+        context: {},
+        onLog: async () => {},
+      });
+      const capture = JSON.parse(await fs.readFile(capturePath, "utf8")) as CapturePayload;
+      const sources = capture.argv.indexOf("--setting-sources");
+      if (privateSettings) {
+        expect(capture.argv[sources + 1]).toBe("user");
+        expect(capture.claudeConfigDir).toBe(privateConfigDir);
+      } else {
+        // No --setting-sources: Claude Code loads the user's, the project's and the local settings, hooks included.
+        expect(sources).toBe(-1);
+        expect(capture.claudeConfigDir).not.toBe(privateConfigDir);
+      }
+    } finally {
+      restore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("uses a strict per-agent MCP config only when managed servers are present", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-claude-mcp-config-"));
     const { workspace, commandPath, capturePath, restore } = await setupExecuteEnv(root);

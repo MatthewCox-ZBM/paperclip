@@ -1,4 +1,4 @@
-import { AI_AUTH_ENV_KEYS, managedAiHomeEnvironment } from "@paperclipai/adapter-utils/managed-ai-runtime-env";
+import { AI_AUTH_ENV_KEYS, claudeRunKeepsAgentHome, MANAGED_AI_HOME_ENV_KEYS, managedAiHomeEnvironment } from "@paperclipai/adapter-utils/managed-ai-runtime-env";
 export { managedAiSessionFingerprintConfig } from "@paperclipai/adapter-utils/managed-ai-runtime-env";
 import { environmentTaskResultSchema } from "@paperclipai/plugin-sdk";
 import type { ManagedAiCredentialWritebackBinding } from "./managed-ai-credential-writeback.js";
@@ -53,13 +53,14 @@ function projectAuthConflict(files: string[]) {
   );
 }
 
-export function stripAiAuthBindings(env: unknown): Record<string, unknown> {
+/** `env` without the AI variables a managed connection owns; `keep` names any the run keeps as the agent set them. */
+export function stripAiAuthBindings(env: unknown, keep: readonly string[] = []): Record<string, unknown> {
   const result = {
     ...(env && typeof env === "object" ? (env as Record<string, unknown>) : {}),
   };
   for (const key of AI_AUTH_ENV_KEYS)
     if (
-      ![
+      !keep.includes(key) && ![
         "ANTHROPIC_BASE_URL",
         "OPENAI_BASE_URL",
         "XAI_BASE_URL",
@@ -72,6 +73,45 @@ export function stripAiAuthBindings(env: unknown): Record<string, unknown> {
       delete result[key];
   return result;
 }
+/** Whether a managed run keeps the agent's own home: a claude_local run on a connection that stores no credential. */
+export function managedRunKeepsAgentHome(adapterType: string, config: Record<string, unknown>, routing: unknown): boolean {
+  return aiRoutingHarness(adapterType, config.provider, config.acpxAgent) === "claude_local" && claudeRunKeepsAgentHome(routing);
+}
+
+/** Text that, in a Claude settings file, gives Claude Code its own credential or provider route instead of the connection's. */
+const CLAUDE_SETTINGS_ROUTE_PATTERN =
+  /apiKeyHelper|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_BASE_URL|ANTHROPIC_FOUNDRY_|ANTHROPIC_BEDROCK_BASE_URL|ANTHROPIC_VERTEX_|CLAUDE_CODE_USE_(?:BEDROCK|VERTEX|FOUNDRY)/;
+
+/**
+ * A claude_local run that keeps the agent's own home (claudeRunKeepsAgentHome) loads the user's, the project's and the
+ * local Claude settings, so none of them may name a credential or a provider route: the connection's route must stay
+ * the only one. Checks the user settings in the run's CLAUDE_CONFIG_DIR (else ~/.claude) and each .claude/settings.json
+ * and .claude/settings.local.json from the run's cwd up to the filesystem root.
+ */
+export async function assertClaudeSettingsKeepManagedRoute(cwd: string | undefined, env: Record<string, string | undefined>) {
+  const userConfigDir = env.CLAUDE_CONFIG_DIR?.trim() || path.join(env.HOME?.trim() || os.homedir(), ".claude");
+  const files = new Set([path.join(userConfigDir, "settings.json")]);
+  for (let directory = path.resolve(cwd ?? process.cwd()); ; directory = path.dirname(directory)) {
+    files.add(path.join(directory, ".claude", "settings.json"));
+    files.add(path.join(directory, ".claude", "settings.local.json"));
+    if (path.dirname(directory) === directory) break;
+  }
+  const conflicts: string[] = [];
+  for (const file of files) {
+    try {
+      if (CLAUDE_SETTINGS_ROUTE_PATTERN.test(await readFile(file, "utf8"))) conflicts.push(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  if (conflicts.length > 0) {
+    throw unprocessable(
+      `This agent's AI connection stores no credential, so its runs load the agent's own Claude settings, and ${conflicts.join(" and ")} name a credential or provider route (apiKeyHelper, ANTHROPIC_*, CLAUDE_CODE_USE_*) that would bypass the connection. Remove it from that file, or choose a different AI connection for this agent.`,
+      { code: "ai_connection_incompatible" },
+    );
+  }
+}
+
 export async function assertManagedAiProjectAuth(
   config: Record<string, unknown>,
   provider: AiConnectionBinding["provider"],
@@ -269,6 +309,7 @@ export async function prepareManagedAiRuntime(
     const routing = aiConnectionMetadataSchema.parse(selection.connection.config.ai).routing;
     // No stored credential: an unauthenticated local endpoint, or Azure AI Foundry through this host's Azure CLI sign-in.
     const noAuth = Boolean(routing) && !aiRoutingStoresCredential(routing);
+    const keepsAgentHome = managedRunKeepsAgentHome(input.adapterType, input.config, routing);
     if (!noAuth && !credentialRef) throw unprocessable("The selected AI credential is unavailable");
     // The Azure CLI sign-in exists only on this host, and only this host's proxy holds it.
     if (routing?.kind === "azure_foundry" && input.executionDriver && input.executionDriver !== "local")
@@ -327,10 +368,13 @@ export async function prepareManagedAiRuntime(
     const providerHome = path.join(home, "provider");
     await mkdir(providerHome, { mode: 0o700 });
     if (retainedCleanupScope) releaseCredentialHome = bindRetainedAiCredentialHome(providerHome, retainedCleanupScope);
+    // A connection that stores no credential gives a Claude run nothing to keep private, so the run keeps the agent's
+    // own home and config folders (claudeRunKeepsAgentHome): neither removed, nor blanked, nor moved to the private home.
+    const agentHomeKeys = keepsAgentHome ? MANAGED_AI_HOME_ENV_KEYS : [];
     const env: Record<string, unknown> = {
-      ...stripAiAuthBindings(input.config.env),
-      ...Object.fromEntries(AI_AUTH_ENV_KEYS.map((key) => [key, ""])),
-      ...managedAiHomeEnvironment(home),
+      ...stripAiAuthBindings(input.config.env, agentHomeKeys),
+      ...Object.fromEntries(AI_AUTH_ENV_KEYS.filter((key) => !agentHomeKeys.includes(key)).map((key) => [key, ""])),
+      ...(keepsAgentHome ? {} : managedAiHomeEnvironment(home)),
       ...(input.binding.provider === "github" ? { GH_TOKEN: "", GITHUB_TOKEN: "" } : {}),
     };
     const capability =

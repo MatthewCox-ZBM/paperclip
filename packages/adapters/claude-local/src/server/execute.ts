@@ -32,6 +32,7 @@ import {
   runAdapterExecutionTargetShellCommand,
   startAdapterExecutionTargetPaperclipBridge,
 } from "@paperclipai/adapter-utils/execution-target";
+import { claudeRunKeepsAgentHome } from "@paperclipai/adapter-utils/managed-ai-runtime-env";
 import {
   asString,
   asNumber,
@@ -589,7 +590,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     servers: runtimeMcpServers,
   });
   const localMcpConfigDir = path.dirname(localMcpConfigPath);
-  const sharedClaudeConfigDir = config.managedAiConnection ? asString(configEnv.CLAUDE_CONFIG_DIR, "") : resolveSharedClaudeConfigDir(process.env);
+  // A managed connection that stores no credential keeps the agent's own home, so its Claude config and settings too.
+  const managedPrivateHome = Boolean(config.managedAiConnection) && !claudeRunKeepsAgentHome(config.managedAiRouting);
+  const sharedClaudeConfigDir = managedPrivateHome ? asString(configEnv.CLAUDE_CONFIG_DIR, "") : resolveSharedClaudeConfigDir(process.env);
   const networkScope = parseLocalProcessNetworkScope(config.networkScope);
   const filesystemScope = parseLocalProcessFilesystemScope(config.filesystemScope);
   const localProcessSandbox: LocalProcessSandboxOptions | null =
@@ -886,7 +889,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       attemptInstructionsFilePath: string | undefined,
     ) => {
       const args = ["--print", "--output-format", "stream-json", "--verbose"];
-      if (config.managedAiConnection) args.push("--setting-sources", "user");
+      // A private home's settings are Paperclip's alone; the agent's own home also loads its project and local settings
+      // (their hooks included), which run preparation checked for any credential or provider route.
+      if (managedPrivateHome) args.push("--setting-sources", "user");
       if (resumeSessionId) args.push("--resume", resumeSessionId);
       args.push(...buildClaudeExecutionPermissionArgs({
         dangerouslySkipPermissions,
