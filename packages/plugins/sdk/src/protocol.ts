@@ -33,6 +33,7 @@ import type {
   IssueComment,
   IssueDocument,
   IssueDocumentSummary,
+  IssueWorkProduct,
   IssueAssigneeAdapterOverrides,
   IssueAttachment,
   IssueThreadInteraction,
@@ -2207,6 +2208,12 @@ export interface WorkerToHostMethods {
   "issues.documents.delete": [
     params: { issueId: string; key: string; companyId: string },
     result: void,
+  ];
+
+  // Issue Work Products
+  "issues.workProducts.list": [
+    params: { issueId: string; companyId: string },
+    result: IssueWorkProduct[],
   ];
 
   // Approvals

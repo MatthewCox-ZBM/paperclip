@@ -1127,6 +1127,12 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           });
         },
 
+        workProducts: {
+          async list(issueId: string, companyId: string) {
+            return callHost("issues.workProducts.list", { issueId, companyId });
+          },
+        },
+
         documents: {
           async list(issueId: string, companyId: string) {
             return callHost("issues.documents.list", { issueId, companyId });

@@ -23,6 +23,7 @@ import type {
   IssueComment,
   IssueDocument,
   IssueDocumentSummary,
+  IssueWorkProduct,
   IssueRelationIssueSummary,
   IssueAssigneeAdapterOverrides,
   IssueAttachment,
@@ -133,6 +134,7 @@ export type {
   IssueComment,
   IssueDocument,
   IssueDocumentSummary,
+  IssueWorkProduct,
   IssueRelationIssueSummary,
   IssueThreadInteraction,
   ConnectionIntentInteraction,
@@ -1297,6 +1299,25 @@ export interface PluginCompaniesClient {
 }
 
 /**
+ * `ctx.issues.workProducts` — read an issue's work products: its pull requests, branches, commits, preview URLs,
+ * runtime services, artifacts and documents, primary first, then most recently updated.
+ *
+ * Requires `issues.read`. Returns `[]` for an issue outside the company or one the plugin can't read.
+ *
+ * @see PLUGIN_SPEC.md §14 — SDK Surface
+ */
+export interface PluginIssueWorkProductsClient {
+  /**
+   * List an issue's work products, primary first. A pull request's `url` is its provider's page, such as a Bitbucket
+   * or GitHub pull request.
+   *
+   * @param issueId - UUID of the issue
+   * @param companyId - UUID of the company
+   */
+  list(issueId: string, companyId: string): Promise<IssueWorkProduct[]>;
+}
+
+/**
  * `ctx.issues.documents` — read and write issue documents.
  *
  * Requires:
@@ -1766,6 +1787,8 @@ export interface PluginIssuesClient {
   ): Promise<PluginIssueAttachmentContent | null>;
   /** Read and write issue documents. Requires `issue.documents.read` / `issue.documents.write`. */
   documents: PluginIssueDocumentsClient;
+  /** Read an issue's work products (pull requests, branches, ...). Requires `issues.read`. */
+  workProducts: PluginIssueWorkProductsClient;
   /** Read and write blocker relationships. */
   relations: PluginIssueRelationsClient;
   /** Read compact orchestration summaries. */

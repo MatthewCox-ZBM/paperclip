@@ -46,6 +46,7 @@ import { issueService } from "./issues.js";
 import { issueThreadInteractionService } from "./issue-thread-interactions.js";
 import { goalService } from "./goals.js";
 import { documentService } from "./documents.js";
+import { workProductService } from "./work-products.js";
 import { heartbeatService } from "./heartbeat.js";
 import { budgetService } from "./budgets.js";
 import { issueApprovalService } from "./issue-approvals.js";
@@ -822,6 +823,7 @@ export function buildHostServices(
   const executionWorkspaces = executionWorkspaceService(db);
   const issues = issueService(db);
   const documents = documentService(db);
+  const workProducts = workProductService(db);
   const goals = goalService(db);
   const access = accessService(db);
   const authorization = authorizationService(db);
@@ -3019,6 +3021,16 @@ export function buildHostServices(
         }
 
         return { approval: redactApprovalPayload(approval) as any, applied };
+      },
+    },
+
+    issueWorkProducts: {
+      async list(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        // Work products follow the issue ACL, as GET /issues/:id/work-products does; never refreshed from providers here.
+        await requirePluginReadableIssue(params.issueId, companyId);
+        return (await workProducts.listForIssue(params.issueId)) as any;
       },
     },
 

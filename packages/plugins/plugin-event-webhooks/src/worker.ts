@@ -1,0 +1,106 @@
+import { definePlugin, PLUGIN_EVENT_TYPES, runWorker, type PluginContext, type PluginEvent } from "@paperclipai/plugin-sdk";
+import { readWebhooks, type Webhook } from "./config.js";
+import { issueIdOf, pullRequestOf, summarizeIssue, type IssueSummary, type PullRequestSummary } from "./context.js";
+import {
+  alreadyDelivered, buildRequest, deliver, PENDING_KEY, recordAttempt, send, updateState, type PendingDelivery,
+} from "./delivery.js";
+import { RETRY_JOB_KEY } from "./manifest.js";
+import { renderTemplate } from "./template.js";
+
+/** A company's webhooks are read once and kept until its settings change (onConfigChanged) or CONFIG_TTL_MS passes. */
+const CONFIG_TTL_MS = 60_000;
+const configCache = new Map<string, { at: number; webhooks: Webhook[] }>();
+
+async function webhooksFor(ctx: PluginContext, companyId: string): Promise<Webhook[]> {
+  const cached = configCache.get(companyId);
+  if (cached && Date.now() - cached.at < CONFIG_TTL_MS) return cached.webhooks;
+  const { webhooks, errors } = readWebhooks(await ctx.config.get(companyId));
+  for (const error of errors) ctx.logger.warn(`event webhooks: ${error}`, { companyId });
+  configCache.set(companyId, { at: Date.now(), webhooks });
+  return webhooks;
+}
+
+/** The issue and pull request an event concerns, looked up only when a template reads them. */
+async function issueContext(
+  ctx: PluginContext, event: PluginEvent, needIssue: boolean, needPr: boolean,
+): Promise<{ issue: IssueSummary | null; pr: PullRequestSummary | null }> {
+  const issueId = issueIdOf(event);
+  if (!issueId || (!needIssue && !needPr)) return { issue: null, pr: null };
+  const [issue, products] = await Promise.all([
+    needIssue ? ctx.issues.get(issueId, event.companyId) : Promise.resolve(null),
+    needPr ? ctx.issues.workProducts.list(issueId, event.companyId) : Promise.resolve([]),
+  ]);
+  return { issue: summarizeIssue(issue), pr: pullRequestOf(products) };
+}
+
+async function handleEvent(ctx: PluginContext, event: PluginEvent): Promise<void> {
+  const matching = (await webhooksFor(ctx, event.companyId)).filter((w) => w.enabled && w.events.includes(event.eventType));
+  if (matching.length === 0) return;
+  const needIssue = matching.some((w) => w.template.roots.has("issue"));
+  const needPr = matching.some((w) => w.template.roots.has("pr"));
+  const { issue, pr } = await issueContext(ctx, event, needIssue, needPr);
+  for (const webhook of matching) {
+    if (await alreadyDelivered(ctx, event.companyId, event.eventId, webhook.name)) continue;
+    const body = JSON.stringify(renderTemplate(webhook.template, { event, issue, pr, webhook: { name: webhook.name } }));
+    const record = await deliver(ctx, event, webhook, body);
+    if (!record.ok) {
+      ctx.logger.warn(`event webhooks: "${webhook.name}" failed for ${event.eventType} ${event.eventId}: ${record.error}`,
+        { companyId: event.companyId, retryAt: record.retryAt });
+    }
+  }
+}
+
+/** Send every queued delivery that is due, once each; one still failing is queued again by recordAttempt. */
+async function retryDue(ctx: PluginContext, now = new Date()): Promise<void> {
+  let due: PendingDelivery[] = [];
+  await updateState<PendingDelivery[]>(ctx, PENDING_KEY, (pending) => {
+    due = pending.filter((p) => new Date(p.nextAt) <= now);
+    return pending.filter((p) => new Date(p.nextAt) > now);
+  }, []);
+  for (const item of due) {
+    const webhook = (await webhooksFor(ctx, item.companyId)).find((w) => w.name === item.webhook && w.enabled);
+    if (!webhook) {
+      ctx.logger.info(`event webhooks: dropped a retry of ${item.eventType} ${item.eventId}: "${item.webhook}" is gone or disabled`);
+      continue;
+    }
+    const init = await buildRequest(ctx, item.companyId, webhook, item, item.body);
+    const result = await send(ctx, webhook.url, init);
+    await recordAttempt(ctx, item.companyId, { ...item, attempt: item.attempt + 1 }, result);
+  }
+}
+
+const plugin = definePlugin({
+  /** Each company configures its own webhooks; config and state are keyed by company. */
+  multiCompanyConfig: true,
+
+  async setup(ctx) {
+    for (const eventType of PLUGIN_EVENT_TYPES) {
+      ctx.events.on(eventType, (event) => handleEvent(ctx, event));
+    }
+    ctx.jobs.register(RETRY_JOB_KEY, () => retryDue(ctx));
+    ctx.logger.info("event webhooks ready");
+  },
+
+  async onConfigChanged(_newConfig, context) {
+    if (context?.companyId) configCache.delete(context.companyId);
+    else configCache.clear();
+  },
+
+  async onValidateConfig(config) {
+    const { webhooks, errors } = readWebhooks(config);
+    const warnings = webhooks.length === 0 && errors.length === 0 ? ["No webhooks are configured yet."] : [];
+    for (const webhook of webhooks) {
+      if (!webhook.enabled) warnings.push(`Webhook "${webhook.name}" is disabled.`);
+      if (new URL(webhook.url).protocol === "http:") warnings.push(`Webhook "${webhook.name}" posts over plain http.`);
+    }
+    return { ok: errors.length === 0, errors, warnings };
+  },
+
+  async onHealth() {
+    return { status: "ok", message: "Event webhooks ready" };
+  },
+});
+
+export default plugin;
+export { handleEvent, retryDue };
+runWorker(plugin, import.meta.url);

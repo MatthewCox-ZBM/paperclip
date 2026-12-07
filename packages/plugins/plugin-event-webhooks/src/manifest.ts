@@ -1,0 +1,110 @@
+import { PLUGIN_EVENT_TYPES, type PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
+
+export const PLUGIN_ID = "paperclip.event-webhooks";
+export const RETRY_JOB_KEY = "retry-deliveries";
+
+const EXAMPLE_TEMPLATE = `{
+  "text": "{{ event.eventType }}: {{ issue.identifier }} {{ issue.title }}",
+  "issue": "{{ issue }}",
+  "pullRequest": "{{ pr.url ?? \\"\\" }}",
+  "occurredAt": "{{ event.occurredAt }}"
+}`;
+
+/**
+ * Posts Paperclip events to webhook endpoints. Each company configures its own webhooks on the plugin's settings
+ * page: the endpoint, the events it receives, and a JSON body template filled from the event, its issue and the
+ * issue's pull request.
+ */
+const manifest: PaperclipPluginManifestV1 = {
+  id: PLUGIN_ID,
+  apiVersion: 1,
+  version: "0.1.0",
+  displayName: "Event webhooks",
+  description: "Posts the Paperclip events you choose to your own webhook endpoints, with a JSON body you map from the event, its issue and the issue's pull request.",
+  author: "Paperclip contributors",
+  categories: ["automation", "connector"],
+  capabilities: [
+    "events.subscribe",
+    "http.outbound",
+    "secrets.read-ref",
+    "issues.read",
+    "plugin.state.read",
+    "plugin.state.write",
+    "jobs.schedule",
+  ],
+  entrypoints: {
+    worker: "./dist/worker.js",
+  },
+  instanceConfigSchema: {
+    type: "object",
+    properties: {
+      webhooks: {
+        type: "array",
+        title: "Webhooks",
+        description: "Each webhook posts the events it lists to its URL. Only public http(s) addresses are reachable: the host refuses private and loopback ones.",
+        items: {
+          type: "object",
+          required: ["name", "url", "events", "bodyTemplate"],
+          properties: {
+            name: { type: "string", title: "Name", description: "Unique within this company; shown in the delivery log." },
+            enabled: { type: "boolean", title: "Enabled", default: true },
+            url: { type: "string", title: "Endpoint URL", description: "Receives a POST with Content-Type: application/json." },
+            events: {
+              type: "array",
+              title: "Events",
+              description: "The events this webhook receives.",
+              items: { type: "string", enum: [...PLUGIN_EVENT_TYPES] },
+            },
+            headers: {
+              type: "array",
+              title: "Extra headers",
+              description: "Sent with every request. Content-Type and the X-Paperclip-* headers are set by the plugin.",
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string", title: "Header" },
+                  value: { type: "string", title: "Value" },
+                },
+              },
+            },
+            authToken: {
+              type: "string",
+              format: "secret-ref",
+              title: "Bearer token (optional)",
+              description: "Sent as Authorization: Bearer <token>.",
+            },
+            signingSecret: {
+              type: "string",
+              format: "secret-ref",
+              title: "Signing secret (optional)",
+              description: "Adds X-Paperclip-Signature: sha256=<hex HMAC-SHA256 of the body>.",
+            },
+            bodyTemplate: {
+              type: "string",
+              format: "textarea",
+              title: "Body template",
+              description:
+                "JSON. A value that is only {{ path }} becomes that value with its type kept; {{ path }} inside text is inserted as text; " +
+                "{{ path ?? \"fallback\" }} gives a fallback. Paths start at event (eventId, eventType, occurredAt, actorId, actorType, " +
+                "entityId, entityType, companyId, payload), issue (id, identifier, title, status, priority, projectId, assigneeAgentId), " +
+                "pr (url, id, title, status, reviewState, provider) or webhook (name). issue and pr are null when the event has no issue " +
+                "or the issue has no pull request.",
+              default: EXAMPLE_TEMPLATE,
+            },
+          },
+        },
+        default: [],
+      },
+    },
+  },
+  jobs: [
+    {
+      jobKey: RETRY_JOB_KEY,
+      displayName: "Retry failed webhook deliveries",
+      description: "Sends failed deliveries again: up to 5 attempts, 1, 2, 4 and 8 minutes apart.",
+      schedule: "* * * * *",
+    },
+  ],
+};
+
+export default manifest;
