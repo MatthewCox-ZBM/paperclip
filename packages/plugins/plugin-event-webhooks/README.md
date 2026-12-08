@@ -69,7 +69,7 @@ The template is filled in as a JSON tree, never as text, so the body is always v
 |---|---|
 | `event` | `eventId`, `eventType`, `occurredAt`, `actorId`, `actorType`, `entityId`, `entityType`, `companyId`, `payload` (the event's own fields) |
 | `change` | `labelsAdded`: the names of the labels an `issue.updated` event's update added (from `payload.changes.labelIds`), `[]` for other events. A name comes from the issue's labels; a label removed again before the event is handled shows as its id. Removed labels aren't offered: the plugin can't name a label the issue no longer has |
-| `issue` | `id`, `identifier`, `title`, `status`, `priority`, `projectId`, `assigneeAgentId`, `labels` (the names of its labels); `null` when the event has no issue |
+| `issue` | `id`, `identifier`, `title`, `status`, `priority`, `projectId`, `assigneeAgentId`, `labels` (the names of its labels), `kvLabels` (its key-value labels, e.g. `kvLabels.jira`, the HL7 item's Jira key or `NOJIRA`, and `kvLabels.jira_url`, its Jira page, which a NOJIRA item lacks: use `{{ issue.kvLabels.jira_url ?? "" }}`); `null` when the event has no issue |
 | `pr` | `url`, `id`, `title`, `status`, `reviewState`, `provider`; `null` when the issue has no pull request |
 | `webhook` | `name` |
 

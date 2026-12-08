@@ -11,6 +11,11 @@ export interface IssueSummary {
   assigneeAgentId: string | null;
   /** The names of the issue's labels now, e.g. ["pr-open", "ci-green"]. */
   labels: string[];
+  /**
+   * The issue's key-value labels, e.g. { "jira": "MM-43675", "jira_url": "https://<site>/browse/MM-43675" }: what a
+   * team records on its issues, read as `issue.kvLabels.<key>`. A key the issue lacks reads as missing (use `??`).
+   */
+  kvLabels: Record<string, string>;
 }
 
 /**
@@ -67,6 +72,7 @@ export function summarizeIssue(issue: Issue | null): IssueSummary | null {
     projectId: issue.projectId ?? null,
     assigneeAgentId: issue.assigneeAgentId ?? null,
     labels: (issue.labels ?? []).map((label) => label.name),
+    kvLabels: { ...(issue.kvLabels ?? {}) },
   };
 }
 
