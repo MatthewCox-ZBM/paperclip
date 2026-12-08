@@ -47,22 +47,31 @@ const WHOLE_PLACEHOLDER = /^\{\{([^{}]*)\}\}$/;
 const PATH = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\d+\])*$/;
 const STEP = /\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]/g;
 
+/**
+ * Parse a path such as `event.payload.changes.status.to` or `event.payload.labels[0]` into its steps. Templates and
+ * webhook conditions share it. `where` names the path in an error.
+ */
+export function parsePath(pathText: string, where = `"${pathText}"`): PathStep[] {
+  const text = pathText.trim();
+  if (!PATH.test(text)) {
+    throw new TemplateError(`${where}: "${text}" isn't a path such as event.payload.issueId or pr.url`);
+  }
+  const root = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text)![0];
+  if (!(TEMPLATE_ROOTS as readonly string[]).includes(root)) {
+    throw new TemplateError(`${where}: a path starts with ${TEMPLATE_ROOTS.join(", ")}, not "${root}"`);
+  }
+  const path: PathStep[] = [root];
+  for (const match of text.slice(root.length).matchAll(STEP)) {
+    path.push(match[1] !== undefined ? match[1] : Number(match[2]));
+  }
+  return path;
+}
+
 /** Parse the inside of one `{{ ... }}`: a path, optionally followed by `?? <JSON literal>`. */
 export function parsePlaceholder(source: string): Placeholder {
   const text = source.trim();
   const split = text.indexOf("??");
-  const pathText = (split === -1 ? text : text.slice(0, split)).trim();
-  if (!PATH.test(pathText)) {
-    throw new TemplateError(`"{{${source}}}": "${pathText}" isn't a path such as event.payload.issueId or pr.url`);
-  }
-  const root = /^[A-Za-z_][A-Za-z0-9_]*/.exec(pathText)![0];
-  if (!(TEMPLATE_ROOTS as readonly string[]).includes(root)) {
-    throw new TemplateError(`"{{${source}}}": a path starts with ${TEMPLATE_ROOTS.join(", ")}, not "${root}"`);
-  }
-  const path: PathStep[] = [root];
-  for (const match of pathText.slice(root.length).matchAll(STEP)) {
-    path.push(match[1] !== undefined ? match[1] : Number(match[2]));
-  }
+  const path = parsePath(split === -1 ? text : text.slice(0, split), `"{{${source}}}"`);
   if (split === -1) return { source, path, hasFallback: false, fallback: undefined };
   const literal = text.slice(split + 2).trim();
   try {

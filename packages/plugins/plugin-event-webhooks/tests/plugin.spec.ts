@@ -35,7 +35,7 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 async function start(hooks: Record<string, unknown>[]) {
   harness = createTestHarness({ manifest, config: { webhooks: hooks } });
-  harness.seed({ issues: [issue], issueWorkProducts: [pullRequest] });
+  harness.seed({ issues: [issue, { ...issue, id: "iss-2", identifier: "HLA-2" } as Issue], issueWorkProducts: [pullRequest] });
   await plugin.definition.onConfigChanged?.({}, { companyId: COMPANY } as never);
   await plugin.definition.setup(harness.ctx);
 }
@@ -134,6 +134,39 @@ describe("event webhooks", () => {
     expect(sent()[1]!.rawBody).toBe(sent()[0]!.rawBody);
     expect(harness.getState(PENDING_KEY)).toEqual([]);
     expect((harness.getState(logKey(COMPANY)) as DeliveryRecord[])[0]).toMatchObject({ ok: true, attempt: 2 });
+  });
+
+  it("posts a PR handed to the reviewer only when the issue's status changes to in_review", async () => {
+    await start([webhook({
+      name: "handed-to-reviewer", events: ["issue.updated"],
+      conditions: [{ path: "event.payload.changes.status.to", operator: "equals", value: "in_review" }],
+    })]);
+    await harness.emit("issue.updated", { labelIds: ["x"], changes: { labelIds: { from: [], to: ["x"] } } }, { entityId: "iss-1", entityType: "issue" });
+    await harness.emit("issue.updated", { status: "in_review" }, { entityId: "iss-1", entityType: "issue" });
+    expect(sent()).toHaveLength(0);
+
+    await harness.emit("issue.updated", { status: "in_review", changes: { status: { from: "in_progress", to: "in_review" } } },
+      { eventId: "evt-handoff", entityId: "iss-1", entityType: "issue" });
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]!.body.pullRequest).toBe(PR_URL);
+  });
+
+  it("posts a builder's ready comment only, and can require the issue to have a pull request", async () => {
+    await start([webhook({
+      name: "builder-ready", events: ["issue.comment.created"],
+      conditions: [
+        { path: "event.payload.bodySnippet", operator: "starts_with", value: "Ready for review: PR #" },
+        { path: "pr.url", operator: "exists" },
+      ],
+    })]);
+    await harness.emit("issue.comment.created", { issueId: "iss-1", bodySnippet: "Progress: tests pass" }, { entityId: "c-1", entityType: "comment" });
+    await harness.emit("issue.comment.created", { issueId: "iss-2", bodySnippet: "Ready for review: PR #900 https://x at abc" }, { entityId: "c-2", entityType: "comment" });
+    expect(sent()).toHaveLength(0);
+
+    await harness.emit("issue.comment.created", { issueId: "iss-1", bodySnippet: `Ready for review: PR #829 ${PR_URL} at 554ec699` },
+      { eventId: "evt-ready", entityId: "c-3", entityType: "comment" });
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]!.body.pullRequest).toBe(PR_URL);
   });
 
   it("reports template and setting problems when the settings are checked", async () => {

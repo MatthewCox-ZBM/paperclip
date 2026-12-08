@@ -14,12 +14,30 @@ manifest's `instanceConfigSchema`):
 | Enabled | Off: the webhook is skipped, and queued retries for it are dropped. |
 | Endpoint URL | Receives `POST` with `Content-Type: application/json`. Only public http(s) addresses: the host's outbound HTTP refuses private, loopback and link-local ones. |
 | Events | Any of the core event types (`issue.created`, `issue.updated`, `issue.comment.created`, `agent.run.finished`, `approval.decided`, `cost_event.created`, ...). |
+| Conditions | Optional; every one must hold for an event to be posted (below). |
 | Extra headers | Name and value pairs sent with every request. |
 | Bearer token | A Paperclip secret, sent as `Authorization: Bearer <token>`. |
 | Signing secret | A Paperclip secret; adds `X-Paperclip-Signature: sha256=<hex HMAC-SHA256 of the body>`. |
 | Body template | The mapping, below. |
 
 "Test Connection" on the settings page runs `onValidateConfig`, which compiles every template and checks every field.
+
+## Conditions
+
+A condition tests the value at a path (the same paths as templates) with an operator: `equals`, `not_equals`,
+`starts_with`, `contains` (all comparing the value as text: numbers and booleans as written, objects as JSON, missing
+or null as the empty string), `exists` or `not_exists`. A webhook posts an event only when all its conditions hold.
+Conditions on `event` alone are tested first, so a busy event such as `issue.updated` costs no issue or pull request
+lookup for the webhooks it doesn't match.
+
+An `issue.updated` event's payload holds the update's fields, `changes` (each changed field as `{ from, to }`) and
+`_previous`; an `issue.comment.created` event's holds `bodySnippet`, the comment's first 120 characters.
+
+| To post when | Event | Condition |
+|---|---|---|
+| A pull request is handed to the reviewer (the HL7 gate: pipeline passed, review bot done) | `issue.updated` | `event.payload.changes.status.to` equals `in_review` |
+| A builder marks its round ready (`handoff.py ready`) | `issue.comment.created` | `event.payload.bodySnippet` starts_with `Ready for review: PR #` |
+| Only issues that have a pull request | any | `pr.url` exists |
 
 ## Body templates
 

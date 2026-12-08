@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { allHold, holds, parseCondition } from "../src/conditions.js";
+import { readWebhooks } from "../src/config.js";
+
+const context = {
+  event: {
+    eventType: "issue.updated",
+    payload: { status: "in_review", changes: { status: { from: "in_progress", to: "in_review" } }, count: 2, bodySnippet: "Ready for review: PR #829 https://x at abc" },
+  },
+  issue: { identifier: "HLA-1" },
+  pr: null,
+  webhook: { name: "reviews" },
+};
+const cond = (path: string, operator: string, value?: unknown) => parseCondition({ path, operator, value }, "condition");
+
+describe("conditions", () => {
+  it("compares values as text with each operator", () => {
+    expect(holds(cond("event.payload.changes.status.to", "equals", "in_review"), context)).toBe(true);
+    expect(holds(cond("event.payload.changes.status.to", "not_equals", "in_review"), context)).toBe(false);
+    expect(holds(cond("event.payload.count", "equals", "2"), context)).toBe(true);
+    expect(holds(cond("event.payload.bodySnippet", "starts_with", "Ready for review: PR #"), context)).toBe(true);
+    expect(holds(cond("event.payload.changes", "contains", '"to":"in_review"'), context)).toBe(true);
+    expect(holds(cond("issue.identifier", "exists"), context)).toBe(true);
+    expect(holds(cond("pr.url", "not_exists"), context)).toBe(true);
+    expect(holds(cond("pr.url", "exists"), context)).toBe(false);
+  });
+
+  it("reads a missing value as empty text", () => {
+    expect(holds(cond("event.payload.changes.priority.to", "equals", ""), context)).toBe(true);
+    expect(holds(cond("event.payload.changes.priority.to", "not_equals", "high"), context)).toBe(true);
+  });
+
+  it("holds when every condition does, and with none", () => {
+    expect(allHold([], context)).toBe(true);
+    expect(allHold([cond("event.eventType", "equals", "issue.updated"), cond("webhook.name", "equals", "reviews")], context)).toBe(true);
+    expect(allHold([cond("event.eventType", "equals", "issue.updated"), cond("webhook.name", "equals", "other")], context)).toBe(false);
+  });
+
+  it("refuses a bad path, an unknown operator and a starts_with or contains without a value", () => {
+    expect(() => cond("secrets.x", "equals", "y")).toThrow(/starts with event, issue, pr, webhook/);
+    expect(() => cond("event.eventType", "matches", "y")).toThrow(/operator must be one of/);
+    expect(() => cond("event.eventType", "starts_with", "")).toThrow(/needs a value for starts_with/);
+    expect(() => parseCondition({ operator: "exists" }, "condition 2")).toThrow(/condition 2 needs a path/);
+  });
+
+  it("lists a webhook's condition problems with the webhook's name", () => {
+    const { webhooks, errors } = readWebhooks({ webhooks: [{
+      name: "reviews", url: "https://example.com/h", events: ["issue.updated"], bodyTemplate: "{}",
+      conditions: [{ path: "event.payload.changes.status.to", operator: "equals", value: "in_review" }, { path: "event.x", operator: "nope" }],
+    }] });
+    expect(webhooks).toEqual([]);
+    expect(errors).toEqual(['webhook "reviews" condition 2 operator must be one of equals, not_equals, starts_with, contains, exists, not_exists']);
+  });
+});
