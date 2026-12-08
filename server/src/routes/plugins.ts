@@ -2774,7 +2774,9 @@ export function pluginRoutes(
    * 3. The `endpointKey` matches a declared webhook in the manifest
    *
    * The delivery is recorded in the `plugin_webhook_deliveries` table and
-   * dispatched to the worker via the `handleWebhook` RPC method.
+   * dispatched to the worker via the `handleWebhook` RPC method. The query
+   * string goes to the worker but not to the delivery record, because a
+   * plugin can put a URL signature in it.
    *
    * **Note:** This route does NOT require board authentication — webhook
    * endpoints must be publicly accessible for external callers. Signature
@@ -2876,6 +2878,7 @@ export function pluginRoutes(
         headers: req.headers as Record<string, string | string[]>,
         rawBody,
         parsedBody,
+        query: normalizeQuery(req.query),
         requestId,
       });
 

@@ -161,6 +161,12 @@ export interface PluginWebhookInput {
   rawBody: string;
   /** Parsed JSON body (if applicable and parseable). */
   parsedBody?: unknown;
+  /**
+   * The request URL's query string; a repeated name gives a list. Not stored in
+   * the host's delivery record, so it can carry a URL signature. Absent from
+   * hosts older than this field.
+   */
+  query?: Record<string, string | string[]>;
   /** Unique request identifier for idempotency checks. */
   requestId: string;
 }

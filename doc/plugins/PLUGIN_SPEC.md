@@ -764,6 +764,7 @@ The host provides:
 - headers
 - raw body
 - parsed body if applicable
+- query string (not stored in the delivery record)
 - request id
 
 ### 13.8 `getData`

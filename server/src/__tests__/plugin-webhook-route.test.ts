@@ -24,7 +24,7 @@ describe("pluginWebhookJsonbValue", () => {
   });
 });
 
-describe.skipIf(!embeddedPostgresSupport.supported)("plugin webhook route: Postgres-invalid Unicode", () => {
+describe.skipIf(!embeddedPostgresSupport.supported)("plugin webhook route", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
   const workerCall = vi.fn(async () => undefined);
@@ -90,5 +90,19 @@ describe.skipIf(!embeddedPostgresSupport.supported)("plugin webhook route: Postg
     const rows = await db.select().from(pluginWebhookDeliveries);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ status: "success", payload: { text: "ab", badkey: "\ufffd" } });
+  });
+
+  it("passes the query string to the worker and leaves it out of the delivery record", async () => {
+    const id = await seedPlugin();
+    const res = await request(app())
+      .post(`/api/plugins/${id}/webhooks/hook?hook=h1&sig=query-secret&tag=a&tag=b`)
+      .set("Content-Type", "application/json")
+      .send('{"ok":true}');
+    expect(res.status).toBe(200);
+    expect(workerCall.mock.calls[0]).toEqual([id, "handleWebhook", expect.objectContaining({
+      query: { hook: "h1", sig: "query-secret", tag: ["a", "b"] },
+    })]);
+    const rows = await db.select().from(pluginWebhookDeliveries);
+    expect(JSON.stringify(rows[0])).not.toContain("query-secret");
   });
 });
