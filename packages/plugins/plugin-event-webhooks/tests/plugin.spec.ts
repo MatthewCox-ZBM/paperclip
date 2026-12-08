@@ -4,7 +4,7 @@ import type { Issue, IssueWorkProduct } from "@paperclipai/plugin-sdk";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest, { RETRY_JOB_KEY } from "../src/manifest.js";
 import plugin, { retryDue } from "../src/worker.js";
-import { logKey, pendingKey, type DeliveryRecord, type PendingDelivery } from "../src/delivery.js";
+import { logKey, pendingKey, REQUEST_TIMEOUT_MS, type DeliveryRecord, type PendingDelivery } from "../src/delivery.js";
 
 const COMPANY = "test-company";
 const PR_URL = "https://bitbucket.org/zimbio/emrintegrationservice/pull-requests/829";
@@ -74,6 +74,14 @@ describe("event webhooks", () => {
     });
     const log = harness.getState(logKey(COMPANY)) as DeliveryRecord[];
     expect(log[0]).toMatchObject({ webhook: "teams", eventId: "evt-1", ok: true, status: 200, attempt: 1, retryAt: null });
+  });
+
+  it("gives the host the request timeout, which a signal alone can't carry to it", async () => {
+    await start([webhook()]);
+    const fetchSpy = vi.spyOn(harness.ctx.http, "fetch");
+    await harness.emit("issue.updated", {}, { eventId: "evt-timeout", entityId: "iss-1", entityType: "issue" });
+    expect(fetchSpy).toHaveBeenCalledWith("https://hooks.example.com/paperclip", expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      { companyId: COMPANY, timeoutMs: REQUEST_TIMEOUT_MS });
   });
 
   it("finds a run event's issue through its payload", async () => {
