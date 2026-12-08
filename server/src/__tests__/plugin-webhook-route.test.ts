@@ -105,4 +105,37 @@ describe.skipIf(!embeddedPostgresSupport.supported)("plugin webhook route", () =
     const rows = await db.select().from(pluginWebhookDeliveries);
     expect(JSON.stringify(rows[0])).not.toContain("query-secret");
   });
+
+  async function post(id: string) {
+    return request(app()).post(`/api/plugins/${id}/webhooks/hook`).set("Content-Type", "application/json").send('{"ok":true}');
+  }
+
+  it("answers with the status and body the plugin returns, and records a 2xx answer as a success", async () => {
+    const id = await seedPlugin();
+    workerCall.mockImplementation((async () => ({ status: 202, body: { runId: "r1" } })) as never);
+    const res = await post(id);
+    expect(res.status).toBe(202);
+    expect(res.body).toEqual({ runId: "r1" });
+    const rows = await db.select().from(pluginWebhookDeliveries);
+    expect(rows[0]).toMatchObject({ status: "success", error: null });
+  });
+
+  it("records a 4xx answer from the plugin as a failed delivery, and sends the default body when the plugin gives none", async () => {
+    const id = await seedPlugin();
+    workerCall.mockImplementation((async () => ({ status: 401 })) as never);
+    const res = await post(id);
+    expect(res.status).toBe(401);
+    const rows = await db.select().from(pluginWebhookDeliveries);
+    expect(res.body).toEqual({ deliveryId: rows[0].id, status: "failed" });
+    expect(rows[0]).toMatchObject({ status: "failed", error: "Plugin answered HTTP 401" });
+  });
+
+  it("answers 502 when the plugin returns a status outside 200-599", async () => {
+    const id = await seedPlugin();
+    workerCall.mockImplementation((async () => ({ status: 99 })) as never);
+    const res = await post(id);
+    expect(res.status).toBe(502);
+    const rows = await db.select().from(pluginWebhookDeliveries);
+    expect(rows[0]).toMatchObject({ status: "failed", error: "Plugin returned an invalid webhook status: 99" });
+  });
 });

@@ -487,6 +487,23 @@ interface PluginToolExecuteRequest {
   runContext: Omit<ToolRunContext, "projectId"> & { projectId?: string | null };
 }
 
+/**
+ * The answer a plugin's `handleWebhook` returned: null for none (the default
+ * 200 answer). Throws for a value that isn't `{ status?, body? }` with a status
+ * of 200-599, which the route answers as a plugin failure (502).
+ */
+export function pluginWebhookResponse(result: unknown): { status: number; body: unknown } | null {
+  if (result === undefined || result === null) return null;
+  if (typeof result !== "object" || Array.isArray(result)) {
+    throw new Error("Plugin returned an invalid webhook response");
+  }
+  const { status, body } = result as { status?: unknown; body?: unknown };
+  if (status !== undefined && !(typeof status === "number" && Number.isInteger(status) && status >= 200 && status <= 599)) {
+    throw new Error(`Plugin returned an invalid webhook status: ${String(status)}`);
+  }
+  return { status: (status as number | undefined) ?? 200, body };
+}
+
 export function pluginWebhookJsonbValue<T>(value: T): T {
   const json = JSON.stringify(value);
   if (json === undefined || !/\\u(?:0000|d[89a-f])/i.test(json)) return value;
@@ -2782,7 +2799,8 @@ export function pluginRoutes(
    * endpoints must be publicly accessible for external callers. Signature
    * verification is the plugin's responsibility.
    *
-   * Response: `{ deliveryId: string, status: string }`
+   * Response: the status and body the plugin's handler returns, else
+   * 200 `{ deliveryId: string, status: string }`
    * Errors:
    * - 404 if plugin not found or endpointKey not declared
    * - 400 if plugin is not in ready state or lacks webhooks.receive capability
@@ -2873,31 +2891,35 @@ export function pluginRoutes(
 
     // Step 7: Dispatch to the worker via handleWebhook RPC
     try {
-      await webhookDeps.workerManager.call(plugin.id, "handleWebhook", {
+      const response = pluginWebhookResponse(await webhookDeps.workerManager.call(plugin.id, "handleWebhook", {
         endpointKey,
         headers: req.headers as Record<string, string | string[]>,
         rawBody,
         parsedBody,
         query: normalizeQuery(req.query),
         requestId,
-      });
+      }));
 
-      // Step 8: Update delivery record to success
+      // Step 8: Update the delivery record with the plugin's answer (none = 200)
+      const httpStatus = response?.status ?? 200;
+      const deliveryStatus = httpStatus >= 400 ? "failed" : "success";
       const finishedAt = new Date();
       const durationMs = finishedAt.getTime() - startedAt.getTime();
       await db
         .update(pluginWebhookDeliveries)
         .set({
-          status: "success",
+          status: deliveryStatus,
           durationMs,
+          error: deliveryStatus === "failed" ? `Plugin answered HTTP ${httpStatus}` : null,
           finishedAt,
         })
         .where(eq(pluginWebhookDeliveries.id, delivery.id));
 
-      res.status(200).json({
-        deliveryId: delivery.id,
-        status: "success",
-      });
+      res.status(httpStatus).json(
+        response?.body !== undefined
+          ? response.body
+          : { deliveryId: delivery.id, status: deliveryStatus },
+      );
     } catch (err) {
       // Step 8 (error): Update delivery record to failed
       const finishedAt = new Date();

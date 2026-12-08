@@ -107,6 +107,39 @@ describe("worker resource lifecycle delivery", () => {
   });
 });
 
+describe("worker webhook delivery", () => {
+  it("passes the query string to onWebhook and returns its answer to the host", async () => {
+    const stdin = new PassThrough(), stdout = new PassThrough();
+    const lines = createInterface({ input: stdout });
+    const received: unknown[] = [];
+    const plugin = definePlugin({
+      async setup() {},
+      async onWebhook(input) { received.push(input.query); return { status: 401, body: { error: "invalid webhook URL" } }; },
+    });
+    const worker = startWorkerRpcHost({ plugin, stdin, stdout });
+    async function call(method: string, params: unknown) {
+      const response = new Promise<JsonRpcResponse>(resolve => {
+        const handler = (line: string) => {
+          const message = parseMessage(line);
+          if (isJsonRpcResponse(message)) { lines.off("line", handler); resolve(message); }
+        };
+        lines.on("line", handler);
+      });
+      stdin.write(serializeMessage(createRequest(method, params, method)));
+      return response;
+    }
+    try {
+      await call("initialize", {
+        manifest: { id: "test.webhook", apiVersion: 1, version: "1.0.0", displayName: "Webhook", description: "Test", author: "Tests", categories: ["automation"], capabilities: ["webhooks.receive"], webhooks: [{ endpointKey: "hook", displayName: "Hook" }], entrypoints: { worker: "worker.js" } },
+        config: {}, databaseNamespace: null,
+      });
+      expect(await call("handleWebhook", { endpointKey: "hook", headers: {}, rawBody: "{}", parsedBody: {}, query: { hook: "h1" }, requestId: "r1" }))
+        .toMatchObject({ result: { status: 401, body: { error: "invalid webhook URL" } } });
+      expect(received).toEqual([{ hook: "h1" }]);
+    } finally { worker.stop(); lines.close(); stdin.destroy(); stdout.destroy(); }
+  });
+});
+
 describe("worker http.fetch abort and timeout", () => {
   function makeFetchWorker() {
     const stdin = new PassThrough(), stdout = new PassThrough();
