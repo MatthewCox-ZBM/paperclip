@@ -13,9 +13,10 @@ const CONFIG_TTL_MS = 60_000;
 const configCache = new Map<string, { at: number; webhooks: Webhook[] }>();
 /**
  * The companies the retry job looks after: each company whose settings the host replays to the worker at start or
- * sends on a save (onConfigChanged), and each company an event arrives for.
+ * sends on a save (onConfigChanged). These are exactly the companies the host lets a job act for (its configured
+ * companies); a company without saved settings has no webhooks, so nothing of it is ever queued.
  */
-const knownCompanies = new Set<string>();
+const configuredCompanies = new Set<string>();
 
 async function webhooksFor(ctx: PluginContext, companyId: string): Promise<Webhook[]> {
   const cached = configCache.get(companyId);
@@ -44,7 +45,6 @@ const reads = (webhook: Webhook, root: "issue" | "pr") =>
   webhook.template.roots.has(root) || webhook.conditions.some((c) => conditionRoot(c) === root);
 
 async function handleEvent(ctx: PluginContext, event: PluginEvent): Promise<void> {
-  knownCompanies.add(event.companyId);
   // Conditions on the event alone are tested before any lookup, so a busy event type such as issue.updated costs no
   // issue or pull request read for the webhooks it doesn't match.
   const eventOnly = { event, issue: null, pr: null };
@@ -73,7 +73,7 @@ async function handleEvent(ctx: PluginContext, event: PluginEvent): Promise<void
  * Send every queued delivery that is due, once each, company by company; one still failing is queued again by
  * recordAttempt. Every call names its company, since the job runs outside any host invocation.
  */
-async function retryDue(ctx: PluginContext, now = new Date(), companies: Iterable<string> = knownCompanies): Promise<void> {
+async function retryDue(ctx: PluginContext, now = new Date(), companies: Iterable<string> = configuredCompanies): Promise<void> {
   for (const companyId of [...companies]) {
     let due: PendingDelivery[] = [];
     await updateState<PendingDelivery[]>(ctx, pendingKey(companyId), (pending) => {
@@ -108,7 +108,7 @@ const plugin = definePlugin({
   async onConfigChanged(_newConfig, context) {
     if (context?.companyId) {
       configCache.delete(context.companyId);
-      knownCompanies.add(context.companyId);
+      configuredCompanies.add(context.companyId);
     } else {
       configCache.clear();
     }
