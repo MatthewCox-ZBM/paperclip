@@ -3,6 +3,8 @@ import { CONDITION_OPERATORS } from "./conditions.js";
 
 export const PLUGIN_ID = "paperclip.event-webhooks";
 export const RETRY_JOB_KEY = "retry-deliveries";
+/** The longest body template the settings accept. */
+export const BODY_TEMPLATE_MAX_LENGTH = 20_000;
 
 const EXAMPLE_TEMPLATE = `{
   "text": "{{ event.eventType }}: {{ issue.identifier }} {{ issue.title }}",
@@ -100,7 +102,9 @@ const manifest: PaperclipPluginManifestV1 = {
             },
             bodyTemplate: {
               type: "string",
-              format: "textarea",
+              // Over 200 characters, so the settings form shows a multi-line box. Not format "textarea": the form reads
+              // it, but the host's settings validator (Ajv) refuses an unknown format and the save fails with a 500.
+              maxLength: BODY_TEMPLATE_MAX_LENGTH,
               title: "Body template",
               description:
                 "JSON. A value that is only {{ path }} becomes that value with its type kept; {{ path }} inside text is inserted as text; " +
