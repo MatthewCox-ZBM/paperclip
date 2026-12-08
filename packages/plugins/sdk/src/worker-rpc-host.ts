@@ -340,6 +340,24 @@ export function runWorker(
  *
  * @returns A handle for inspecting or stopping the RPC host
  */
+/** The rejection fetch gives for an aborted signal: its reason, or an AbortError when it has none. */
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("This operation was aborted", "AbortError");
+}
+
+/** Settle with `promise`, or reject with the signal's reason as soon as it aborts. */
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (error) => { signal.removeEventListener("abort", onAbort); reject(error); },
+    );
+  });
+}
+
 export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost {
   const { plugin } = options;
   const stdinStream = options.stdin ?? process.stdin;
@@ -650,7 +668,12 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
       },
 
       http: {
-        async fetch(url: string, init?: RequestInit, options?: { companyId?: string }): Promise<Response> {
+        async fetch(url: string, init?: RequestInit, options?: { companyId?: string; timeoutMs?: number }): Promise<Response> {
+          // An AbortSignal can't be serialized to the host, so honour it here: a call whose signal is already aborted
+          // sends nothing, and one whose signal aborts while the host works rejects at once with the signal's reason,
+          // as fetch does. `timeoutMs` goes to the host, which then aborts its own outbound request.
+          const signal = init?.signal ?? undefined;
+          if (signal?.aborted) throw abortReason(signal);
           const serializedInit: Record<string, unknown> = {};
           if (init) {
             if (init.method) serializedInit.method = init.method;
@@ -675,11 +698,13 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             }
           }
 
-          const result = await callHost("http.fetch", {
+          const call = callHost("http.fetch", {
             url,
             init: Object.keys(serializedInit).length > 0 ? serializedInit : undefined,
             ...(options?.companyId ? { companyId: options.companyId } : {}),
+            ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
           });
+          const result = signal ? await raceAbort(call, signal) : await call;
 
           // Reconstruct a Response-like object from the serialized result
           return new Response(result.body, {

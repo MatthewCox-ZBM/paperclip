@@ -111,6 +111,13 @@ import { recordProviderPluginSpan, type ParsedTraceparent } from "../instrumenta
 /** Maximum time (ms) a plugin fetch request may take before being aborted. */
 const PLUGIN_FETCH_TIMEOUT_MS = 30_000;
 
+/** The plugin's requested timeout for one outbound request, within the host's limit; the limit when none is valid. */
+export function pluginFetchTimeoutMs(requested: unknown): number {
+  return typeof requested === "number" && Number.isFinite(requested) && requested > 0
+    ? Math.min(requested, PLUGIN_FETCH_TIMEOUT_MS)
+    : PLUGIN_FETCH_TIMEOUT_MS;
+}
+
 /** Maximum time (ms) to wait for a DNS lookup before aborting. */
 const DNS_LOOKUP_TIMEOUT_MS = 5_000;
 
@@ -1795,7 +1802,7 @@ export function buildHostServices(
         const target = await validateAndResolveFetchUrl(params.url);
 
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), PLUGIN_FETCH_TIMEOUT_MS);
+        const timeout = setTimeout(() => controller.abort(), pluginFetchTimeoutMs(params.timeoutMs));
 
         try {
           const init = params.init as RequestInit | undefined;

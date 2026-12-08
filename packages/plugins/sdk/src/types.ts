@@ -734,6 +734,12 @@ export interface PluginHttpFetchOptions {
    * flight otherwise. Inside an event, tool or action invocation the host already knows the company.
    */
   companyId?: string;
+  /**
+   * Abort the request after this many milliseconds, at most the host's own limit of 30 000. The host aborts its
+   * outbound request then. `init.signal` can't cross to the host process: the SDK still rejects the call when the
+   * signal aborts, but only `timeoutMs` also stops the host's request.
+   */
+  timeoutMs?: number;
 }
 
 /**

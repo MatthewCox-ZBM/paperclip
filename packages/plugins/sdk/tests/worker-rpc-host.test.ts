@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { definePlugin } from "../src/define-plugin.js";
 import {
@@ -104,6 +104,64 @@ describe("worker resource lifecycle delivery", () => {
       expect(await call("resourceLifecycle", { id: "17", companyId: "company", resourceType: "project", resourceId: "project", action: "delete", createdAt: "2020-01-01T00:00:00Z" }))
         .toMatchObject({ result: { eventId: "17", status: "retry" } });
     } finally { worker.stop(); lines.close(); stdin.destroy(); stdout.destroy(); }
+  });
+});
+
+describe("worker http.fetch abort and timeout", () => {
+  function makeFetchWorker() {
+    const stdin = new PassThrough(), stdout = new PassThrough();
+    const lines = createInterface({ input: stdout });
+    const hostRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
+    let pluginCtx: Parameters<Parameters<typeof definePlugin>[0]["setup"]>[0] | undefined;
+    const plugin = definePlugin({ async setup(ctx) { pluginCtx = ctx; } });
+    const worker = startWorkerRpcHost({ plugin, stdin, stdout });
+    lines.on("line", (line: string) => {
+      const message = parseMessage(line);
+      if (isJsonRpcRequest(message)) hostRequests.push(message as unknown as { method: string; params: Record<string, unknown> });
+    });
+    async function initialize() {
+      const response = new Promise<JsonRpcResponse>((resolve) => {
+        const handler = (line: string) => {
+          const message = parseMessage(line);
+          if (isJsonRpcResponse(message)) { lines.off("line", handler); resolve(message); }
+        };
+        lines.on("line", handler);
+      });
+      stdin.write(serializeMessage(createRequest("initialize", {
+        manifest: { id: "test.fetch", apiVersion: 1, version: "1.0.0", displayName: "Fetch", description: "Test", author: "Tests", categories: ["automation"], capabilities: ["http.outbound"], entrypoints: { worker: "worker.js" } },
+        config: {}, databaseNamespace: null,
+      }, "init")));
+      await response;
+      return pluginCtx!;
+    }
+    const stop = () => { worker.stop(); lines.close(); stdin.destroy(); stdout.destroy(); };
+    return { initialize, hostRequests, stop };
+  }
+
+  it("sends timeoutMs and no signal to the host, and rejects with the signal's reason when it aborts", async () => {
+    const { initialize, hostRequests, stop } = makeFetchWorker();
+    try {
+      const ctx = await initialize();
+      const controller = new AbortController();
+      const fetching = ctx.http.fetch("https://example.test/hook", { method: "POST", body: "{}", signal: controller.signal },
+        { companyId: "company-1", timeoutMs: 10_000 });
+      await vi.waitFor(() => expect(hostRequests.some((request) => request.method === "http.fetch")).toBe(true));
+      const request = hostRequests.find((request) => request.method === "http.fetch")!;
+      expect(request.params).toMatchObject({ url: "https://example.test/hook", companyId: "company-1", timeoutMs: 10_000 });
+      expect(request.params.init).not.toHaveProperty("signal");
+      controller.abort(new Error("stopped waiting"));
+      await expect(fetching).rejects.toThrow("stopped waiting");
+    } finally { stop(); }
+  });
+
+  it("rejects at once and sends nothing when the signal is already aborted", async () => {
+    const { initialize, hostRequests, stop } = makeFetchWorker();
+    try {
+      const ctx = await initialize();
+      await expect(ctx.http.fetch("https://example.test/hook", { signal: AbortSignal.abort(new Error("already aborted")) }))
+        .rejects.toThrow("already aborted");
+      expect(hostRequests.some((request) => request.method === "http.fetch")).toBe(false);
+    } finally { stop(); }
   });
 });
 

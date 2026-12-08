@@ -90,11 +90,13 @@ export async function buildRequest(
 
 /**
  * POST through the host's outbound HTTP, which refuses private and loopback addresses. A 2xx answer is success.
- * `companyId` lets the host admit the call from the retry job, which runs outside any host invocation.
+ * `companyId` lets the host admit the call from the retry job, which runs outside any host invocation. The signal
+ * can't reach the host process, so `timeoutMs` makes the host abort its request too; the SDK rejects on the signal.
  */
 export async function send(ctx: PluginContext, url: string, init: RequestInit, companyId: string): Promise<SendResult> {
   try {
-    const response = await ctx.http.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }, { companyId });
+    const response = await ctx.http.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
+      { companyId, timeoutMs: REQUEST_TIMEOUT_MS });
     if (response.ok) return { ok: true, status: response.status, error: null };
     const text = (await response.text().catch(() => "")).slice(0, 200);
     return { ok: false, status: response.status, error: `HTTP ${response.status}${text ? `: ${text}` : ""}` };

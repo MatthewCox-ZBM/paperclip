@@ -1801,7 +1801,7 @@ export interface WorkerToHostMethods {
      * `companyId` only names the company a call outside any host invocation (a scheduled job, a timer) acts for, so
      * the host can admit it for a company the plugin is configured for; the request itself doesn't use it.
      */
-    params: { url: string; init?: Record<string, unknown>; companyId?: string },
+    params: { url: string; init?: Record<string, unknown>; companyId?: string; timeoutMs?: number },
     result: { status: number; statusText: string; headers: Record<string, string>; body: string },
   ];
 
