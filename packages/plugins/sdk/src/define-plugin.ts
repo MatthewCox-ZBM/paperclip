@@ -161,8 +161,25 @@ export interface PluginWebhookInput {
   rawBody: string;
   /** Parsed JSON body (if applicable and parseable). */
   parsedBody?: unknown;
+  /**
+   * The request URL's query string; a repeated name gives a list. Not stored in
+   * the host's delivery record, so it can carry a URL signature. Absent from
+   * hosts older than this field.
+   */
+  query?: Record<string, string | string[]>;
   /** Unique request identifier for idempotency checks. */
   requestId: string;
+}
+
+/**
+ * The answer a plugin's `onWebhook` handler can give. The host sends `status`
+ * (200-599, default 200) with `body` as JSON, or with its default body
+ * `{ deliveryId, status }` when `body` is absent. A 4xx or 5xx status records
+ * the delivery as failed.
+ */
+export interface PluginWebhookResponse {
+  status?: number;
+  body?: unknown;
 }
 
 export interface PluginApiRequestInput {
@@ -336,10 +353,14 @@ export interface PluginDefinition {
    * If not implemented but webhooks are declared in the manifest, the host
    * returns HTTP 501 for webhook deliveries.
    *
+   * Return a {@link PluginWebhookResponse} to choose the HTTP answer, e.g. 401
+   * for a bad signature. Return nothing for the host's default 200 answer. A
+   * thrown error answers 502.
+   *
    * @param input - Webhook delivery metadata and payload
    * @see PLUGIN_SPEC.md §13.7 — `handleWebhook`
    */
-  onWebhook?(input: PluginWebhookInput): Promise<void>;
+  onWebhook?(input: PluginWebhookInput): Promise<PluginWebhookResponse | void>;
 
   /**
    * Called for manifest-declared scoped JSON API routes under

@@ -1,6 +1,6 @@
 {
   "name": "@paperclipai/plugin-event-webhooks",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Posts chosen Paperclip events to webhook endpoints with a JSON body mapped from the event, its issue and the issue's pull request",
   "license": "MIT",
   "type": "module",
@@ -10,7 +10,8 @@
   },
   "paperclipPlugin": {
     "manifest": "./dist/manifest.js",
-    "worker": "./dist/worker.js"
+    "worker": "./dist/worker.js",
+    "ui": "./dist/ui/"
   },
   "keywords": [
     "paperclip",
@@ -22,7 +23,7 @@
     "prebuild": "pnpm --filter @paperclipai/plugin-sdk ensure-build-deps",
     "build": "tsc && node ./scripts/bundle.mjs",
     "clean": "rm -rf dist",
-    "typecheck": "pnpm --filter @paperclipai/plugin-sdk ensure-build-deps && tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "typecheck": "pnpm --filter @paperclipai/plugin-sdk ensure-build-deps && tsc --noEmit && tsc --noEmit -p tsconfig.test.json && tsc -p tsconfig.ui.json",
     "test": "vitest run"
   },
   "dependencies": {
@@ -30,6 +31,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/react": "^19.2.18",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "esbuild": "^0.28.2",

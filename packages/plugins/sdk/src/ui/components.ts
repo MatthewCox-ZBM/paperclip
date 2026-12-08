@@ -460,6 +460,23 @@ export interface ManagedRoutinesListProps {
   onReset?: (routine: ManagedRoutinesListItem) => void;
 }
 
+/** Props for `PluginConfigForm`. */
+export interface PluginConfigFormProps {
+  /**
+   * Show, check and save only these top-level properties of the plugin's
+   * `instanceConfigSchema`. A save keeps the other properties as last saved.
+   * All properties when absent.
+   */
+  fields?: readonly string[];
+  /**
+   * Changes the configuration (every property) before it is checked and saved,
+   * e.g. to fill in generated ids. Runs in the browser.
+   */
+  prepareSave?: (config: Record<string, unknown>) => Record<string, unknown>;
+  /** Called with the saved configuration after a save succeeds. */
+  onSaved?: (config: Record<string, unknown>) => void;
+}
+
 // ---------------------------------------------------------------------------
 // Component declarations (provided by host at runtime)
 // ---------------------------------------------------------------------------
@@ -595,3 +612,10 @@ export const ProjectPicker = createSdkUiComponent<ProjectPickerProps>("ProjectPi
  * Renders Paperclip's native managed routines list for plugin settings pages.
  */
 export const ManagedRoutinesList = createSdkUiComponent<ManagedRoutinesListProps>("ManagedRoutinesList");
+
+/**
+ * Renders the host's settings form for this plugin's `instanceConfigSchema` in
+ * the active company, with its secret picker, validation and save. Use it in a
+ * `settingsPage` slot, e.g. one form per tab with different `fields`.
+ */
+export const PluginConfigForm = createSdkUiComponent<PluginConfigFormProps>("PluginConfigForm");

@@ -7,6 +7,10 @@ import {
 import {
   alreadyDelivered, buildRequest, deliver, pendingKey, recordAttempt, send, updateState, type PendingDelivery,
 } from "./delivery.js";
+import { replaceSigningKey } from "./inbound-auth.js";
+import { readInbound } from "./inbound-config.js";
+import { stopAllScripts } from "./inbound-script.js";
+import { forgetInbound, handleInbound, inboundOverview } from "./inbound.js";
 import { RETRY_JOB_KEY } from "./manifest.js";
 import { renderTemplate } from "./template.js";
 
@@ -19,6 +23,13 @@ const configCache = new Map<string, { at: number; webhooks: Webhook[] }>();
  * companies); a company without saved settings has no webhooks, so nothing of it is ever queued.
  */
 const configuredCompanies = new Set<string>();
+/** The context from setup, for the hooks the host calls without one (onWebhook). */
+let pluginCtx: PluginContext | null = null;
+
+function companyOf(params: Record<string, unknown>): string {
+  if (typeof params.companyId !== "string" || !params.companyId) throw new Error("Select an organization first.");
+  return params.companyId;
+}
 
 async function webhooksFor(ctx: PluginContext, companyId: string): Promise<Webhook[]> {
   const cached = configCache.get(companyId);
@@ -103,30 +114,54 @@ const plugin = definePlugin({
   multiCompanyConfig: true,
 
   async setup(ctx) {
+    pluginCtx = ctx;
     for (const eventType of PLUGIN_EVENT_TYPES) {
       ctx.events.on(eventType, (event) => handleEvent(ctx, event));
     }
     ctx.jobs.register(RETRY_JOB_KEY, () => retryDue(ctx));
+    // The settings page's Inbound tab: the company comes from the host, not the page.
+    ctx.data.register("inbound.webhooks", async (params) => inboundOverview(ctx, companyOf(params)));
+    ctx.actions.register("inbound.replace-signing-key", async (params) => {
+      await replaceSigningKey(ctx, companyOf(params));
+      return { replaced: true };
+    });
     ctx.logger.info("event webhooks ready");
   },
 
   async onConfigChanged(_newConfig, context) {
     if (context?.companyId) {
       configCache.delete(context.companyId);
+      forgetInbound(context.companyId);
       configuredCompanies.add(context.companyId);
     } else {
       configCache.clear();
+      forgetInbound();
     }
+  },
+
+  async onWebhook(input) {
+    if (!pluginCtx) return { status: 503, body: { error: "the plugin is starting; try again" } };
+    return handleInbound(pluginCtx, input, configuredCompanies);
   },
 
   async onValidateConfig(config) {
     const { webhooks, errors } = readWebhooks(config);
-    const warnings = webhooks.length === 0 && errors.length === 0 ? ["No webhooks are configured yet."] : [];
+    const inbound = readInbound(config);
+    errors.push(...inbound.errors);
+    const warnings = webhooks.length === 0 && inbound.webhooks.length === 0 && errors.length === 0 ? ["No webhooks are configured yet."] : [];
     for (const webhook of webhooks) {
       if (!webhook.enabled) warnings.push(`Webhook "${webhook.name}" is disabled.`);
       if (new URL(webhook.url).protocol === "http:") warnings.push(`Webhook "${webhook.name}" posts over plain http.`);
     }
+    for (const webhook of inbound.webhooks) {
+      if (!webhook.enabled) warnings.push(`Inbound webhook "${webhook.name}" is disabled.`);
+    }
+    if (inbound.webhooks.length > 0 && !inbound.baseUrl) warnings.push("Set the public base URL to see the inbound webhooks' signed URLs.");
     return { ok: errors.length === 0, errors, warnings };
+  },
+
+  async onShutdown() {
+    stopAllScripts();
   },
 
   async onHealth() {

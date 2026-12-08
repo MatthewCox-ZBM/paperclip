@@ -764,7 +764,12 @@ The host provides:
 - headers
 - raw body
 - parsed body if applicable
+- query string (not stored in the delivery record)
 - request id
+
+The handler can return `{ status, body }` to choose the HTTP answer (status 200-599; without `body`, the host sends
+`{ deliveryId, status }`). A 4xx or 5xx status records the delivery as failed. With no return value the host answers
+200; a thrown error answers 502.
 
 ### 13.8 `getData`
 
@@ -1352,6 +1357,7 @@ The host SDK ships shared components that plugins can import to quickly build UI
 | `AssigneePicker` | Host assignee picker for agents and board users | Creating issues, assigning routines, filtering work |
 | `ProjectPicker` | Host project picker | Creating issues, scoping dashboards, filtering work |
 | `ManagedRoutinesList` | Host routine list | Plugin settings pages that manage routines |
+| `PluginConfigForm` | Host settings form for the plugin's `instanceConfigSchema` (optionally only some `fields`), with save | Custom settings pages that split settings into tabs |
 
 Plugins may also use entirely custom components. The shared components exist to reduce boilerplate and keep visual consistency, not to limit what plugins can render.
 
