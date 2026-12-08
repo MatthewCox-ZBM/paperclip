@@ -43,7 +43,8 @@ const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
 /** Headers the plugin sets itself, which a webhook's own headers can't replace. */
 const RESERVED_HEADERS = new Set(["content-type", "content-length", "host", "x-paperclip-event-id", "x-paperclip-event-type", "x-paperclip-signature"]);
 
-function asSecretRef(value: unknown): SecretRef | null | "invalid" {
+/** A secret-ref setting: the ref, null when unset, or "invalid" for any other value. */
+export function asSecretRef(value: unknown): SecretRef | null | "invalid" {
   if (value === undefined || value === null || value === "") return null;
   if (typeof value === "object" && (value as Record<string, unknown>).type === "secret_ref"
       && typeof (value as Record<string, unknown>).secretId === "string") {
