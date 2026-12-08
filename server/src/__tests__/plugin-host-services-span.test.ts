@@ -6,6 +6,7 @@ import {
   buildHostServices,
   clampProviderSpanAttributes,
   parseTraceparent,
+  pluginFetchTimeoutMs,
   recordWorkerProviderSpan,
 } from "../services/plugin-host-services.js";
 
@@ -423,4 +424,13 @@ it("links bounded earlier remote lifecycles to their host-owned observer",()=>{
  expect(mockRecordSpan).toHaveBeenCalledTimes(3);
  expect(mockRecordSpan.mock.calls[1][0]).toMatchObject({name:"plugin.remote.lifecycle",linked:true,startTimeMs:now-1000});
  expect(mockRecordSpan.mock.calls[2][0].linked).toBeUndefined();
+});
+
+describe("pluginFetchTimeoutMs", () => {
+  it("uses a plugin's shorter timeout and keeps the host's 30 s limit otherwise", () => {
+    expect(pluginFetchTimeoutMs(10_000)).toBe(10_000);
+    expect(pluginFetchTimeoutMs(120_000)).toBe(30_000);
+    expect(pluginFetchTimeoutMs(undefined)).toBe(30_000);
+    for (const invalid of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, "10000"]) expect(pluginFetchTimeoutMs(invalid)).toBe(30_000);
+  });
 });

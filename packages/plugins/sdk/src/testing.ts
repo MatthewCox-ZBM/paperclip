@@ -972,9 +972,12 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       },
     },
     http: {
-      async fetch(url, init, _options) {
+      async fetch(url, init, options) {
         requireCapability(manifest, capabilitySet, "http.outbound");
-        return fetch(url, init);
+        // As the host does: `timeoutMs` aborts the request, alongside any signal the caller passed.
+        if (options?.timeoutMs === undefined) return fetch(url, init);
+        const timeout = AbortSignal.timeout(options.timeoutMs);
+        return fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
       },
     },
     secrets: {
