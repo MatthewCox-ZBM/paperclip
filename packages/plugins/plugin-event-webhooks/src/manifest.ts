@@ -110,7 +110,8 @@ const manifest: PaperclipPluginManifestV1 = {
                 "JSON. A value that is only {{ path }} becomes that value with its type kept; {{ path }} inside text is inserted as text; " +
                 "{{ path ?? \"fallback\" }} gives a fallback. Paths start at event (eventId, eventType, occurredAt, actorId, actorType, " +
                 "entityId, entityType, companyId, payload), change (labelsAdded: the names of the labels the update added), issue (id, " +
-                "identifier, title, status, priority, projectId, assigneeAgentId, labels: its label names), " +
+                "identifier, title, status, priority, projectId, assigneeAgentId, labels: its label names, kvLabels: its key-value " +
+                "labels, e.g. kvLabels.jira and kvLabels.jira_url, which HL7 records), " +
                 "pr (url, id, title, status, reviewState, provider) or webhook (name). issue and pr are null when the event has no issue " +
                 "or the issue has no pull request.",
               default: EXAMPLE_TEMPLATE,

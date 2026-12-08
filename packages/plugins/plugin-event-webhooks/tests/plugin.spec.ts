@@ -69,7 +69,7 @@ describe("event webhooks", () => {
       pullRequest: PR_URL,
       issue: {
         id: "iss-1", identifier: "HLA-1077", title: "qa-76 delivery Open button", status: "in_review", priority: "medium",
-        projectId: null, assigneeAgentId: null, labels: [],
+        projectId: null, assigneeAgentId: null, labels: [], kvLabels: {},
       },
     });
     const log = harness.getState(logKey(COMPANY)) as DeliveryRecord[];
@@ -183,6 +183,25 @@ describe("event webhooks", () => {
       { eventId: "evt-approved", entityId: "iss-1", entityType: "issue", actorType: "agent", actorId: "reviewer-2" });
     expect(sent()).toHaveLength(1);
     expect(sent()[0]!.body).toEqual({ added: ["agent-approved"], labels: ["pr-open", "ci-green", "agent-approved"], pr: PR_URL });
+  });
+
+  it("maps the issue's key-value labels, such as its Jira key and link, with a fallback when one is missing", async () => {
+    await start([webhook({
+      name: "jira", events: ["issue.updated"],
+      conditions: [{ path: "issue.kvLabels.jira", operator: "not_equals", value: "NOJIRA" }],
+      bodyTemplate: JSON.stringify({ jira: "{{ issue.kvLabels.jira ?? \"\" }}", link: "{{ issue.kvLabels.jira_url ?? \"\" }}" }),
+    })]);
+    const url = "https://respondwell.atlassian.net/browse/MM-43675";
+    harness.seed({ issues: [
+      { ...issue, kvLabels: { jira: "MM-43675", jira_url: url } } as unknown as Issue,
+      { ...issue, id: "iss-2", identifier: "HLA-2", kvLabels: { jira: "NOJIRA" } } as unknown as Issue,
+      { ...issue, id: "iss-3", identifier: "HLA-3" } as unknown as Issue,
+    ] });
+
+    await harness.emit("issue.updated", {}, { eventId: "evt-jira", entityId: "iss-1", entityType: "issue" });
+    await harness.emit("issue.updated", {}, { eventId: "evt-nojira", entityId: "iss-2", entityType: "issue" });
+    await harness.emit("issue.updated", {}, { eventId: "evt-none", entityId: "iss-3", entityType: "issue" });
+    expect(sent().map((s) => s.body)).toEqual([{ jira: "MM-43675", link: url }, { jira: "", link: "" }]);
   });
 
   it("posts a builder's ready comment only, and can require the issue to have a pull request", async () => {
