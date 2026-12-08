@@ -1470,12 +1470,15 @@ export async function createApp(
   void toolDispatcher.initialize().catch((err) => {
     logger.error({ err }, "Failed to initialize plugin tool dispatcher");
   });
+  // The dev watcher restarts a changed plugin through a lifecycle backed by the loader, as enabling a plugin does, so
+  // a rebuild also re-reads the manifest and replays every company's config; `lifecycle` above has no loader.
+  const pluginReloadLifecycle = pluginLifecycleManager(db, { loader, workerManager });
   const devWatcher = managedAutoInstallKeys !== null ? null : createPluginDevWatcher(
     lifecycle,
     async (pluginId) =>
       (await pluginRegistry.getById(pluginId))?.packagePath ?? null,
     undefined,
-    { unwatchedRoots: [bundledCatalogRoot] },
+    { unwatchedRoots: [bundledCatalogRoot], restartWorker: (pluginId) => pluginReloadLifecycle.restartWorker(pluginId) },
   );
   // Auto-provision bundled plugins so their providers are registered for
   // agent runs. Bundles are excluded from the pnpm

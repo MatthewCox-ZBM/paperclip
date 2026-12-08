@@ -160,8 +160,18 @@ export function createPluginDevWatcher(
   lifecycle: PluginLifecycleManager,
   resolvePluginPackagePath?: ResolvePluginPackagePath,
   fsDeps?: PluginDevWatcherFsDeps,
-  options: { unwatchedRoots?: readonly string[] } = {},
+  options: {
+    unwatchedRoots?: readonly string[];
+    /**
+     * Restarts a plugin after a change, in place of `lifecycle.restartWorker`. Give one backed by the plugin loader:
+     * a lifecycle without it can only bounce the worker process, which keeps the stored manifest and doesn't replay
+     * the companies' configs (`onConfigChanged`), so manifest changes and config-driven state are lost until the
+     * plugin is next activated.
+     */
+    restartWorker?: (pluginId: string) => Promise<void>;
+  } = {},
 ): PluginDevWatcher {
+  const restartWorker = options.restartWorker ?? ((pluginId: string) => lifecycle.restartWorker(pluginId));
   const watchers = new Map<string, { watcher: FSWatcher; packagePath: string }>();
   const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingRegistrations = new Map<string, number>();
@@ -249,7 +259,7 @@ export function createPluginDevWatcher(
               "plugin-dev-watcher: file change detected, restarting worker",
             );
 
-            lifecycle.restartWorker(pluginId).catch((err) => {
+            restartWorker(pluginId).catch((err) => {
               log.warn(
                 {
                   pluginId,
