@@ -188,13 +188,13 @@ describe("event webhooks", () => {
   it("maps the issue's key-value labels, such as its Jira key and link, with a fallback when one is missing", async () => {
     await start([webhook({
       name: "jira", events: ["issue.updated"],
-      conditions: [{ path: "issue.kvLabels.jira", operator: "not_equals", value: "NOJIRA" }],
-      bodyTemplate: JSON.stringify({ jira: "{{ issue.kvLabels.jira ?? \"\" }}", link: "{{ issue.kvLabels.jira_url ?? \"\" }}" }),
+      conditions: [{ path: "issue.kvLabels.jira_ticket", operator: "not_equals", value: "NOJIRA" }],
+      bodyTemplate: JSON.stringify({ jira: "{{ issue.kvLabels.jira_ticket ?? \"\" }}", link: "{{ issue.kvLabels.jira_url ?? \"\" }}" }),
     })]);
     const url = "https://respondwell.atlassian.net/browse/MM-43675";
     harness.seed({ issues: [
-      { ...issue, kvLabels: { jira: "MM-43675", jira_url: url } } as unknown as Issue,
-      { ...issue, id: "iss-2", identifier: "HLA-2", kvLabels: { jira: "NOJIRA" } } as unknown as Issue,
+      { ...issue, kvLabels: { jira_ticket: "MM-43675", jira_url: url } } as unknown as Issue,
+      { ...issue, id: "iss-2", identifier: "HLA-2", kvLabels: { jira_ticket: "NOJIRA" } } as unknown as Issue,
       { ...issue, id: "iss-3", identifier: "HLA-3" } as unknown as Issue,
     ] });
 

@@ -12,7 +12,7 @@ export interface IssueSummary {
   /** The names of the issue's labels now, e.g. ["pr-open", "ci-green"]. */
   labels: string[];
   /**
-   * The issue's key-value labels, e.g. { "jira": "MM-43675", "jira_url": "https://<site>/browse/MM-43675" }: what a
+   * The issue's key-value labels, e.g. { "jira_ticket": "MM-43675", "jira_url": "https://<site>/browse/MM-43675" }: what a
    * team records on its issues, read as `issue.kvLabels.<key>`. A key the issue lacks reads as missing (use `??`).
    */
   kvLabels: Record<string, string>;
