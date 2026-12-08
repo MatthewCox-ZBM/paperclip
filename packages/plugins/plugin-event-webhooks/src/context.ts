@@ -9,6 +9,21 @@ export interface IssueSummary {
   priority: string;
   projectId: string | null;
   assigneeAgentId: string | null;
+  /** The names of the issue's labels now, e.g. ["pr-open", "ci-green"]. */
+  labels: string[];
+}
+
+/**
+ * `change` in a template: what the event's update changed, in names a person configures. Read from an issue.updated
+ * event's `changes`; empty for any other event.
+ */
+export interface ChangeSummary {
+  /**
+   * The names of the labels this update added, e.g. ["agent-approved"]. A name comes from the issue's labels when
+   * the event is handled, so a label removed again since then is given by its id. Removed labels aren't offered: the
+   * plugin can't name a label the issue no longer has.
+   */
+  labelsAdded: string[];
 }
 
 /** `pr` in a template: the issue's pull request, from its work products, or null when it has none. */
@@ -51,7 +66,23 @@ export function summarizeIssue(issue: Issue | null): IssueSummary | null {
     priority: issue.priority,
     projectId: issue.projectId ?? null,
     assigneeAgentId: issue.assigneeAgentId ?? null,
+    labels: (issue.labels ?? []).map((label) => label.name),
   };
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+/** What an issue.updated event's update changed: `payload.changes.labelIds` is `{ from, to }` when labels changed. */
+export function changeOf(event: PluginEvent, issue: Issue | null): ChangeSummary {
+  const payload = (event.payload ?? {}) as Record<string, unknown>;
+  const changes = (payload.changes ?? {}) as Record<string, unknown>;
+  const labelIds = (changes.labelIds ?? {}) as Record<string, unknown>;
+  const before = new Set(stringList(labelIds.from));
+  const names = new Map((issue?.labels ?? []).map((label) => [label.id, label.name] as const));
+  const labelsAdded = stringList(labelIds.to).filter((id) => !before.has(id)).map((id) => names.get(id) ?? id);
+  return { labelsAdded };
 }
 
 /** The issue's pull request: the first `pull_request` work product, which the host lists primary first. */

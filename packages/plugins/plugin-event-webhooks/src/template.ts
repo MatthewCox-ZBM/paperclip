@@ -13,7 +13,7 @@
  * and no value needs escaping. Placeholders belong in values only: an object key is copied as written.
  */
 
-export const TEMPLATE_ROOTS = ["event", "issue", "pr", "webhook"] as const;
+export const TEMPLATE_ROOTS = ["event", "change", "issue", "pr", "webhook"] as const;
 export type TemplateRoot = (typeof TEMPLATE_ROOTS)[number];
 
 export class TemplateError extends Error {
@@ -135,7 +135,7 @@ function asText(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** Fill a compiled template from a context of roots (event, issue, pr, webhook). */
+/** Fill a compiled template from a context of roots (event, change, issue, pr, webhook). */
 export function renderTemplate(template: CompiledTemplate, context: Record<string, unknown>): unknown {
   const render = (node: unknown): unknown => {
     if (typeof node === "string") {

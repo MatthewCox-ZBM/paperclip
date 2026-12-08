@@ -69,7 +69,7 @@ describe("event webhooks", () => {
       pullRequest: PR_URL,
       issue: {
         id: "iss-1", identifier: "HLA-1077", title: "qa-76 delivery Open button", status: "in_review", priority: "medium",
-        projectId: null, assigneeAgentId: null,
+        projectId: null, assigneeAgentId: null, labels: [],
       },
     });
     const log = harness.getState(logKey(COMPANY)) as DeliveryRecord[];
@@ -160,6 +160,29 @@ describe("event webhooks", () => {
       { eventId: "evt-handoff", entityId: "iss-1", entityType: "issue" });
     expect(sent()).toHaveLength(1);
     expect(sent()[0]!.body.pullRequest).toBe(PR_URL);
+  });
+
+  it("posts a reviewer's approval once, by the name of the label it adds, whichever agent adds it", async () => {
+    const labels = [
+      { id: "lbl-open", name: "pr-open" }, { id: "lbl-ci", name: "ci-green" }, { id: "lbl-approved", name: "agent-approved" },
+    ];
+    await start([webhook({
+      name: "approved", events: ["issue.updated"],
+      conditions: [{ path: "change.labelsAdded", operator: "includes", value: "agent-approved" }],
+      bodyTemplate: JSON.stringify({ added: "{{ change.labelsAdded }}", labels: "{{ issue.labels }}", pr: "{{ pr.url }}" }),
+    })]);
+    harness.seed({ issues: [{ ...issue, status: "done", labelIds: labels.map((l) => l.id), labels } as unknown as Issue] });
+    const update = (from: string[], to: string[]) => ({ status: "done", labelIds: to, changes: { labelIds: { from, to } } });
+
+    // The gate adding ci-green, and a later update of an issue that already has agent-approved: no post.
+    await harness.emit("issue.updated", update(["lbl-open"], ["lbl-ci", "lbl-open"]), { entityId: "iss-1", entityType: "issue" });
+    await harness.emit("issue.updated", { status: "done" }, { entityId: "iss-1", entityType: "issue", actorId: "reviewer-2" });
+    expect(sent()).toHaveLength(0);
+
+    await harness.emit("issue.updated", update(["lbl-ci", "lbl-open"], ["lbl-approved", "lbl-ci", "lbl-open"]),
+      { eventId: "evt-approved", entityId: "iss-1", entityType: "issue", actorType: "agent", actorId: "reviewer-2" });
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]!.body).toEqual({ added: ["agent-approved"], labels: ["pr-open", "ci-green", "agent-approved"], pr: PR_URL });
   });
 
   it("posts a builder's ready comment only, and can require the issue to have a pull request", async () => {

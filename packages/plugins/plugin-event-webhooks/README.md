@@ -26,7 +26,8 @@ manifest's `instanceConfigSchema`):
 
 A condition tests the value at a path (the same paths as templates) with an operator: `equals`, `not_equals`,
 `starts_with`, `contains` (all comparing the value as text: numbers and booleans as written, objects as JSON, missing
-or null as the empty string), `exists` or `not_exists`. A webhook posts an event only when all its conditions hold.
+or null as the empty string), `includes` (the value is a list and one of its items, as text, equals the condition's
+value), `exists` or `not_exists`. A webhook posts an event only when all its conditions hold.
 Conditions on `event` alone are tested first, so a busy event such as `issue.updated` costs no issue or pull request
 lookup for the webhooks it doesn't match.
 
@@ -35,6 +36,7 @@ An `issue.updated` event's payload holds the update's fields, `changes` (each ch
 
 | To post when | Event | Condition |
 |---|---|---|
+| A label is added, e.g. an HL7 reviewer approves the pull request (any reviewer agent; it approves only after the pipeline passed) | `issue.updated` | `change.labelsAdded` includes `agent-approved` |
 | A pull request is handed to the reviewer (the HL7 gate: pipeline passed, review bot done) | `issue.updated` | `event.payload.changes.status.to` equals `in_review` |
 | A builder marks its round ready (`handoff.py ready`) | `issue.comment.created` | `event.payload.bodySnippet` starts_with `Ready for review: PR #` |
 | Only issues that have a pull request | any | `pr.url` exists |
@@ -66,7 +68,8 @@ The template is filled in as a JSON tree, never as text, so the body is always v
 | Root | Fields |
 |---|---|
 | `event` | `eventId`, `eventType`, `occurredAt`, `actorId`, `actorType`, `entityId`, `entityType`, `companyId`, `payload` (the event's own fields) |
-| `issue` | `id`, `identifier`, `title`, `status`, `priority`, `projectId`, `assigneeAgentId`; `null` when the event has no issue |
+| `change` | `labelsAdded`: the names of the labels an `issue.updated` event's update added (from `payload.changes.labelIds`), `[]` for other events. A name comes from the issue's labels; a label removed again before the event is handled shows as its id. Removed labels aren't offered: the plugin can't name a label the issue no longer has |
+| `issue` | `id`, `identifier`, `title`, `status`, `priority`, `projectId`, `assigneeAgentId`, `labels` (the names of its labels); `null` when the event has no issue |
 | `pr` | `url`, `id`, `title`, `status`, `reviewState`, `provider`; `null` when the issue has no pull request |
 | `webhook` | `name` |
 

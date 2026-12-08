@@ -37,7 +37,7 @@ describe("readWebhooks", () => {
       'webhook "teams" url must be http or https, not ftp:',
       'webhook "teams" has the same name as another webhook',
       'webhook "bad-events" "nope.event" isn\'t a Paperclip event type',
-      expect.stringMatching(/^webhook "bad-template" template: .*starts with event, issue, pr, webhook/),
+      expect.stringMatching(/^webhook "bad-template" template: .*starts with event, change, issue, pr, webhook/),
       'webhook "no-events" needs at least one event',
     ]));
   });
