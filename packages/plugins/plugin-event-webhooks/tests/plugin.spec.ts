@@ -136,6 +136,17 @@ describe("event webhooks", () => {
     expect((harness.getState(logKey(COMPANY)) as DeliveryRecord[])[0]).toMatchObject({ ok: true, attempt: 2 });
   });
 
+  it("retries only for companies whose settings the host sent, not every company an event arrives for", async () => {
+    await start([webhook()]);
+    await harness.emit("issue.updated", {}, { eventId: "evt-7", companyId: "co-unconfigured", entityId: "iss-1", entityType: "issue" });
+    const stateGet = vi.spyOn(harness.ctx.state, "get");
+
+    await harness.runJob(RETRY_JOB_KEY);
+    const scopes = stateGet.mock.calls.map(([key]) => key.scopeId);
+    expect(scopes).toContain(COMPANY);
+    expect(scopes).not.toContain("co-unconfigured");
+  });
+
   it("posts a PR handed to the reviewer only when the issue's status changes to in_review", async () => {
     await start([webhook({
       name: "handed-to-reviewer", events: ["issue.updated"],
