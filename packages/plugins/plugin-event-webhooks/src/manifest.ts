@@ -47,9 +47,11 @@ const manifest: PaperclipPluginManifestV1 = {
     "plugin.state.write",
     "jobs.schedule",
     "webhooks.receive",
+    "instance.settings.register",
   ],
   entrypoints: {
     worker: "./dist/worker.js",
+    ui: "./dist/ui",
   },
   webhooks: [
     {
@@ -58,6 +60,11 @@ const manifest: PaperclipPluginManifestV1 = {
       description: "Runs the script of the inbound webhook named by the signed URL's hook and sig parameters.",
     },
   ],
+  ui: {
+    slots: [
+      { type: "settingsPage", id: "settings", displayName: "Event webhooks", exportName: "SettingsPage" },
+    ],
+  },
   instanceConfigSchema: {
     type: "object",
     properties: {

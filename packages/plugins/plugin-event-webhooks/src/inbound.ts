@@ -1,9 +1,12 @@
 import type { PluginContext, PluginWebhookInput, PluginWebhookResponse, ScopeKey } from "@paperclipai/plugin-sdk";
 import { updateState } from "./delivery.js";
 import { checkRequestSignature, ensureSigningKey, readSigningKey, sameSecret, signedUrl, urlSignature } from "./inbound-auth.js";
-import { readInbound, type InboundShell, type InboundWebhook, type ReadInbound } from "./inbound-config.js";
-import { runScript, type ScriptRequest, type ScriptResult } from "./inbound-script.js";
+import { readInbound, type InboundWebhook, type ReadInbound } from "./inbound-config.js";
+import { runScript, type ScriptRequest } from "./inbound-script.js";
 import { INBOUND_ENDPOINT_KEY } from "./manifest.js";
+import type { InboundOverview, InboundRun } from "./settings.js";
+
+export type { InboundOverview, InboundRun } from "./settings.js";
 
 /** Runs at a time for one webhook, and for the whole worker; a request over either gets 429. */
 export const RUNS_PER_WEBHOOK = 2;
@@ -11,28 +14,6 @@ export const RUNS_PER_WORKER = 8;
 /** Runs kept per webhook for the settings page. */
 export const RUN_HISTORY = 10;
 const CONFIG_TTL_MS = 60_000;
-
-/** One finished run, as the settings page shows it. */
-export interface InboundRun extends ScriptResult {
-  requestId: string;
-  startedAt: string;
-}
-
-/** The Inbound tab's data for one company (`inbound.webhooks`). */
-export interface InboundOverview {
-  baseUrl: string | null;
-  errors: string[];
-  webhooks: Array<{
-    id: string;
-    name: string;
-    enabled: boolean;
-    shell: InboundShell;
-    /** The signed URL; null until the public base URL is set. */
-    url: string | null;
-    requestSigned: boolean;
-    runs: InboundRun[];
-  }>;
-}
 
 export const runsKey = (companyId: string): ScopeKey => ({ scopeKind: "company", scopeId: companyId, stateKey: "inbound-runs" });
 

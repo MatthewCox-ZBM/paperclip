@@ -3,6 +3,36 @@
  * includes this file.
  */
 
+/** One finished run of an inbound webhook's script, as the settings page shows it. */
+export interface InboundRun {
+  requestId: string;
+  startedAt: string;
+  exitCode: number | null;
+  signal: string | null;
+  timedOut: boolean;
+  /** Set when the script couldn't start, e.g. the shell isn't installed. */
+  error: string | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+}
+
+/** The Inbound tab's data for one company (data key `inbound.webhooks`). */
+export interface InboundOverview {
+  baseUrl: string | null;
+  errors: string[];
+  webhooks: Array<{
+    id: string;
+    name: string;
+    enabled: boolean;
+    shell: "bash" | "pwsh";
+    /** The signed URL; null until the public base URL is set. */
+    url: string | null;
+    requestSigned: boolean;
+    runs: InboundRun[];
+  }>;
+}
+
 /** The settings each tab of the settings page shows and saves. */
 export const OUTBOUND_FIELDS = ["webhooks"] as const;
 export const INBOUND_FIELDS = ["inboundBaseUrl", "inboundWebhooks"] as const;

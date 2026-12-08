@@ -13,5 +13,5 @@
     "rootDir": "src"
   },
   "include": ["src"],
-  "exclude": ["dist", "node_modules"]
+  "exclude": ["src/ui", "dist", "node_modules"]
 }

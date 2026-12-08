@@ -1,12 +1,19 @@
 # Event webhooks
 
-Posts the Paperclip events you choose to your own webhook endpoints. Each webhook has a URL, the events it receives,
-and a JSON body template filled from the event, its issue and the issue's pull request.
+Posts the Paperclip events you choose to your own webhook endpoints (**outbound**). Each webhook has a URL, the events
+it receives, and a JSON body template filled from the event, its issue and the issue's pull request.
+
+Runs your bash or PowerShell script when an outside system posts JSON to a signed URL (**inbound**). See
+[Inbound webhooks](#inbound-webhooks).
 
 ## Settings
 
-Each company configures its own webhooks on the plugin's settings page (the host renders the form from the
-manifest's `instanceConfigSchema`):
+Each company configures its own webhooks on the plugin's settings page, which has two tabs: **Outbound** and
+**Inbound**. Each tab shows the host's settings form for its own fields (`PluginConfigForm` from the plugin UI kit), so
+a save on one tab keeps the other tab's settings. The server must have that component: a server older than it can't
+show this plugin's settings.
+
+The Outbound tab:
 
 | Field | Meaning |
 |---|---|
@@ -98,3 +105,105 @@ To verify a signature, compute `HMAC-SHA256(secret, raw request body)` as hex an
 
 - Core events only; plugin events (`plugin.<id>.<name>`) aren't offered yet.
 - Public endpoints only (see Endpoint URL).
+
+## Inbound webhooks
+
+An inbound webhook has a signed URL. A JSON `POST` to the URL runs the webhook's inline script as the Paperclip
+server's OS user, with the environment variables you configure. Anyone with the URL can run the script, with request
+values they choose: give each URL only to the integrator that calls it, and write scripts that treat request values as
+data.
+
+### Reaching the server
+
+Paperclip listens on `127.0.0.1` by default, so an outside system reaches it through your tunnel or reverse proxy.
+Forward **only** `POST /api/plugins/paperclip.event-webhooks/webhooks/inbound`. In `local_trusted` mode every request
+that reaches the server acts as the board, so forwarding anything more would give callers full board access. The host
+records every inbound request's body and headers (`plugin_webhook_deliveries`), including refused ones, and doesn't
+limit their rate: put a rate limit in the proxy.
+
+### The Inbound tab
+
+| Field | Meaning |
+|---|---|
+| Public base URL | The origin your tunnel or proxy gives the server, e.g. `https://hooks.example.com`. Signed URLs start with it. |
+| ID | Read-only. Filled in with 128 random bits when you save a new webhook; part of the signed URL. |
+| Name | Unique within the company; shown in the run history and the plugin's logs. |
+| Enabled | Off: requests get 403 and nothing runs. |
+| Shell | `bash` (`bash --noprofile --norc`) or `pwsh` (PowerShell 7: `pwsh -NoProfile -NonInteractive -File`). |
+| Script | The inline script, up to 20,000 characters. |
+| Timeout | 1 to 900 seconds (default 60). The script's process group gets SIGTERM, then SIGKILL 5 seconds later. |
+| URL version | Raise it to replace this webhook's signed URL; the old URL stops working. |
+| Environment variables | Each has a name and either a value or a Paperclip secret, resolved for each run and never stored by the plugin. Names starting `PC_` are the plugin's. |
+| Request signing secret | Optional. See [Request signatures](#request-signatures). |
+
+Above the form, each saved webhook shows its signed URL with a **Copy** button and its last 10 runs (outcome, time,
+and the last 4,096 characters of stdout and stderr). **Replace signing key** gives every webhook of the company a new
+URL at once.
+
+### Signed URLs
+
+`<public base URL>/api/plugins/paperclip.event-webhooks/webhooks/inbound?hook=<id>&sig=<sig>`, where `sig` is the
+base64url HMAC-SHA256 of `<companyId>:<id>:<URL version>` with the company's signing key. The plugin creates the key
+(32 random bytes) the first time it shows a URL and keeps it in company plugin state (`inbound-signing-key`); the
+settings page never receives it. The host keeps the query string out of its request log and delivery records.
+
+### What the script gets
+
+The request's values are environment variables and files, never text put into the script:
+
+| Variable | Value |
+|---|---|
+| `PC_QUERY_<NAME>` | Each query value (the first, for a repeated name), without `hook` and `sig`. |
+| `PC_QUERY_JSON` | All query values as JSON (a repeated name as a list), without `hook` and `sig`. |
+| `PC_BODY_<KEY>` | Each top-level field of a JSON object body: text as it is, other values as JSON. A field over 32 KiB is left out, and so is a field that would take these variables past 256 KiB in all. |
+| `PC_BODY_FILE` | A file holding the raw body. The raw body is also on stdin. |
+| `PC_WEBHOOK_ID`, `PC_WEBHOOK_NAME`, `PC_COMPANY_ID`, `PC_REQUEST_ID` | The webhook, its company and the host's id for the request. |
+
+Names are upper-cased, with each character other than a letter, digit or `_` as `_` (`order-id` → `PC_QUERY_ORDER_ID`);
+the first key to claim a name keeps it. The script also gets `PATH` and `TZ` from the worker and `HOME`, `USER`,
+`LOGNAME` and `LANG` for the server's OS user, then the webhook's own variables. The server's other environment
+(`DATABASE_URL` and the like) never reaches the worker, so never reaches a script.
+
+```bash
+# bash
+echo "branch: $PC_QUERY_BRANCH"
+ref=$(jq -r '.ref' "$PC_BODY_FILE")   # if jq is installed
+```
+
+```powershell
+# PowerShell
+$body = Get-Content $env:PC_BODY_FILE -Raw | ConvertFrom-Json
+Write-Output "branch: $env:PC_QUERY_BRANCH, ref: $($body.ref)"
+```
+
+### Answers
+
+| Status | When |
+|---|---|
+| 202 `{ status: "accepted", requestId }` | The checks passed and the script started. It runs on after the answer; its output goes to the run history, not the caller. |
+| 401 | The URL's `hook` or `sig` is missing or wrong, or the request signature is missing, stale, wrong or replayed. |
+| 403 | The webhook is disabled. |
+| 415 | The body isn't JSON (`Content-Type: application/json`). |
+| 429 | The webhook has 2 runs in progress, or the worker 8. |
+| 500 | A secret of the webhook couldn't be read. |
+
+### Request signatures
+
+With a request signing secret, each request must also carry `X-Paperclip-Timestamp` (unix seconds, within 5 minutes of
+the server's clock) and `X-Paperclip-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>">`. The worker runs
+a signed request once: the same signature again within 10 minutes gets 401.
+
+```bash
+ts=$(date +%s)
+body='{"ref":"refs/heads/main"}'
+sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')
+curl -X POST "$SIGNED_URL" -H 'Content-Type: application/json' \
+  -H "X-Paperclip-Timestamp: $ts" -H "X-Paperclip-Signature: sha256=$sig" -d "$body"
+```
+
+### Limits
+
+- JSON bodies only.
+- Linux and macOS servers (scripts run in their own process group).
+- The signatures already received are kept in the worker's memory: after a worker restart, a signed request still
+  within its 5 minutes could run again. A worker shutdown stops the scripts running.
