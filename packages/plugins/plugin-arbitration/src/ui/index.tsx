@@ -1,0 +1,223 @@
+import { useEffect, type CSSProperties, type ReactNode } from "react";
+import {
+  MarkdownBlock,
+  StatusBadge,
+  useHostContext,
+  useHostLocation,
+  useHostNavigation,
+  usePluginData,
+  type HostNavigationLinkProps,
+  type PluginPageProps,
+  type PluginSidebarProps,
+} from "@paperclipai/plugin-sdk/ui";
+import { DATA_KEYS, PAGE_ROUTE } from "../manifest.js";
+import type { ExchangeEntry } from "../records.js";
+import type { ExchangeView, RecordsView } from "../views.js";
+import {
+  KIND_LABELS,
+  detailPath,
+  formatTime,
+  listPath,
+  outcome,
+  readRoute,
+  stepLabel,
+  type KindFilter,
+  type Route,
+} from "./presentation.js";
+
+const GRID_COLUMNS = "minmax(0, 2.4fr) minmax(0, 0.8fr) minmax(0, 1.6fr) minmax(0, 0.9fr) minmax(0, 0.8fr) minmax(0, 0.9fr)";
+const HEADER_CLASS = "hidden border-b bg-muted/35 px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground md:grid md:[grid-template-columns:var(--plugin-grid-cols)]";
+const ROW_CLASS = "grid gap-2 px-3 py-3 md:items-center md:[grid-template-columns:var(--plugin-grid-cols)] text-foreground/80 hover:bg-accent/50 hover:text-foreground";
+
+function Message({ children }: { children: ReactNode }) {
+  return <div className="text-sm text-muted-foreground">{children}</div>;
+}
+
+function ErrorMessage({ message }: { message: string }) {
+  return <div className="rounded-md border px-3 py-2 text-sm text-destructive">{message}</div>;
+}
+
+function RecordsList({ route }: { route: Route }) {
+  const navigation = useHostNavigation();
+  const { data, loading, error, refresh } = usePluginData<RecordsView>(DATA_KEYS.records, { project: route.project });
+  const rows = (data?.rows ?? []).filter((row) => route.kind === "all" || row.kind === route.kind);
+  const agentNames = new Map((data?.agents ?? []).map((agent) => [agent.id, agent.name]));
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="Project"
+          className="rounded-md border bg-background px-2 py-1 text-sm"
+          value={route.project}
+          onChange={(event) => navigation.navigate(listPath({ ...route, project: event.target.value }))}
+        >
+          <option value="all">All projects ({data?.total ?? "…"})</option>
+          {(data?.projects ?? []).map((project) => (
+            <option key={project.id} value={project.id}>{project.name} ({project.count})</option>
+          ))}
+          <option value="none">No project ({data?.noProjectCount ?? "…"})</option>
+        </select>
+        <select
+          aria-label="Kind"
+          className="rounded-md border bg-background px-2 py-1 text-sm"
+          value={route.kind}
+          onChange={(event) => navigation.navigate(listPath({ ...route, kind: event.target.value as KindFilter }))}
+        >
+          <option value="all">All kinds</option>
+          <option value="decision">Decisions</option>
+          <option value="audit">Release audits</option>
+          <option value="agreement">Agreements</option>
+        </select>
+        <button type="button" className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50" onClick={() => refresh()}>
+          Refresh
+        </button>
+        <span className="text-sm text-muted-foreground">{data ? `${rows.length} shown` : ""}</span>
+      </div>
+      {error ? <ErrorMessage message={error.message} /> : null}
+      {loading && !data ? <Message>Loading…</Message> : null}
+      {data && rows.length === 0 ? <Message>No records match these filters.</Message> : null}
+      {rows.length > 0 ? (
+        <div className="overflow-hidden rounded-md border">
+          <div className={HEADER_CLASS} style={{ "--plugin-grid-cols": GRID_COLUMNS } as CSSProperties}>
+            <div>Record</div>
+            <div>Kind</div>
+            <div>Outcome</div>
+            <div>Subject</div>
+            <div>Issue status</div>
+            <div>Last activity</div>
+          </div>
+          <div className="divide-y">
+            {rows.map((row) => {
+              const result = outcome(row);
+              const assignee = row.assigneeAgentId ? agentNames.get(row.assigneeAgentId) : null;
+              return (
+                <a
+                  key={row.id}
+                  {...navigation.linkProps(detailPath(row, route))}
+                  className={ROW_CLASS}
+                  style={{ "--plugin-grid-cols": GRID_COLUMNS } as CSSProperties}
+                >
+                  <div className="min-w-0 text-sm">
+                    <div className="truncate font-medium text-foreground">{row.identifier ?? row.issueId.slice(0, 8)} {row.title}</div>
+                    {assignee ? <div className="truncate text-xs text-muted-foreground">With {assignee}</div> : null}
+                  </div>
+                  <div className="min-w-0 text-sm">{KIND_LABELS[row.kind]}</div>
+                  <div className="min-w-0 text-sm"><StatusBadge label={result.label} status={result.status} /></div>
+                  <div className="min-w-0 truncate text-sm">{row.subject.join(", ") || "—"}</div>
+                  <div className="min-w-0 text-sm">{row.issueStatus.replace(/_/g, " ")}</div>
+                  <div className="min-w-0 text-sm text-muted-foreground">{formatTime(row.at)}</div>
+                </a>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function Entry({ entry, linkProps }: { entry: ExchangeEntry; linkProps: (path: string) => HostNavigationLinkProps }) {
+  const step = stepLabel(entry);
+  const author = entry.authorType === "agent"
+    ? entry.authorAgentName ?? `Agent ${entry.authorAgentId?.slice(0, 8) ?? ""}`
+    : entry.authorType === "user" ? "Board user" : "System";
+  return (
+    <section
+      id={`entry-${entry.id}`}
+      className={entry.focus ? "rounded-md border border-primary bg-accent/50 px-3 py-3" : "rounded-md border px-3 py-3"}
+    >
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {step ? <StatusBadge label={step} status={entry.step === "verdict" && entry.verdict === "decided" ? "ok" : "info"} /> : null}
+        <span className="font-medium text-foreground">{author}</span>
+        <span>{formatTime(entry.at)}</span>
+        {entry.source === "description" ? <span>Issue description</span> : null}
+        {entry.runId && entry.authorAgentId ? (
+          <a className="underline" {...linkProps(`/agents/${entry.authorAgentId}/runs/${entry.runId}`)}>Run {entry.runId.slice(0, 8)}</a>
+        ) : null}
+      </div>
+      {entry.deleted ? <Message>This comment was deleted.</Message> : <MarkdownBlock content={entry.body} />}
+    </section>
+  );
+}
+
+function ExchangeDetail({ route }: { route: Route }) {
+  const navigation = useHostNavigation();
+  const params: Record<string, unknown> = { issueId: route.issueId };
+  if (route.comment) params.comment = route.comment;
+  const { data, loading, error } = usePluginData<ExchangeView>(DATA_KEYS.exchange, params);
+  const record = data?.record ?? null;
+  const result = record ? outcome(record) : null;
+  const focusId = data?.entries.find((entry) => entry.focus)?.id ?? null;
+  useEffect(() => {
+    if (focusId) document.getElementById(`entry-${focusId}`)?.scrollIntoView({ block: "center" });
+  }, [focusId]);
+  return (
+    <div className="space-y-4">
+      <a className="text-sm underline" {...navigation.linkProps(listPath(route))}>Back to all records</a>
+      {error ? <ErrorMessage message={error.message} /> : null}
+      {loading && !data ? <Message>Loading…</Message> : null}
+      {record && result ? (
+        <div className="space-y-2">
+          <h2 className="text-lg font-medium">{record.identifier ?? record.issueId.slice(0, 8)} {record.title}</h2>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span>{KIND_LABELS[record.kind]}</span>
+            <StatusBadge label={result.label} status={result.status} />
+            <span className="text-muted-foreground">Issue {record.issueStatus.replace(/_/g, " ")}</span>
+            <span className="text-muted-foreground">Project: {data?.projectName ?? "none"}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <a className="underline" {...navigation.linkProps(`/issues/${record.identifier ?? record.issueId}`)}>Open the issue</a>
+            {record.subjectIssue ? (
+              <a className="underline" {...navigation.linkProps(`/issues/${record.subjectIssue}`)}>
+                Open the subject {record.subject.join(", ") || record.subjectIssue}
+              </a>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {data ? (
+        <div className="space-y-2">
+          {data.entries.map((entry) => (
+            <Entry key={entry.id} entry={entry} linkProps={(path) => navigation.linkProps(path)} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function ArbitrationPage({ context }: PluginPageProps) {
+  const location = useHostLocation();
+  const route = readRoute(location.pathname, location.search);
+  if (!context.companyId) return <Message>Select a company to see its decisions.</Message>;
+  return (
+    <div className="space-y-4 p-4">
+      <div>
+        <h1 className="text-lg font-medium">Arbitration</h1>
+        <p className="text-sm text-muted-foreground">Decisions your agents made, from the Arbitration labels on issues.</p>
+      </div>
+      {route.issueId ? <ExchangeDetail route={route} /> : <RecordsList route={route} />}
+    </div>
+  );
+}
+
+export function ArbitrationSidebarLink(_props: PluginSidebarProps) {
+  const navigation = useHostNavigation();
+  const location = useHostLocation();
+  const context = useHostContext();
+  const href = navigation.resolveHref(`/${PAGE_ROUTE}`);
+  const active = location.pathname === href || location.pathname.startsWith(`${href}/`);
+  if (!context.companyId) return null;
+  return (
+    <a
+      {...navigation.linkProps(`/${PAGE_ROUTE}`)}
+      aria-current={active ? "page" : undefined}
+      className={[
+        "flex items-center gap-2.5 px-3 py-2 text-sm font-medium transition-colors",
+        active ? "bg-accent text-foreground" : "text-foreground/80 hover:bg-accent/50 hover:text-foreground",
+      ].join(" ")}
+    >
+      <span className="flex-1 truncate">Arbitration</span>
+    </a>
+  );
+}
