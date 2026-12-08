@@ -25,7 +25,7 @@ describe("placeholders", () => {
   });
 
   it("refuses a path outside the roots, a malformed path and a fallback that isn't JSON", () => {
-    expect(() => parsePlaceholder("secrets.token")).toThrow(/starts with event, issue, pr, webhook/);
+    expect(() => parsePlaceholder("secrets.token")).toThrow(/starts with event, change, issue, pr, webhook/);
     expect(() => parsePlaceholder("event..payload")).toThrow(TemplateError);
     expect(() => parsePlaceholder("event.payload['x']")).toThrow(TemplateError);
     expect(() => parsePlaceholder("pr.url ?? none")).toThrow(/must be a JSON value/);

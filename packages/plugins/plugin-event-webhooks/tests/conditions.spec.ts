@@ -7,7 +7,8 @@ const context = {
     eventType: "issue.updated",
     payload: { status: "in_review", changes: { status: { from: "in_progress", to: "in_review" } }, count: 2, bodySnippet: "Ready for review: PR #829 https://x at abc" },
   },
-  issue: { identifier: "HLA-1" },
+  change: { labelsAdded: ["agent-approved"] },
+  issue: { identifier: "HLA-1", labels: ["pr-open", "ci-green", "agent-approved"] },
   pr: null,
   webhook: { name: "reviews" },
 };
@@ -25,6 +26,14 @@ describe("conditions", () => {
     expect(holds(cond("pr.url", "exists"), context)).toBe(false);
   });
 
+  it("tests a list's items with includes, matching a whole item only", () => {
+    expect(holds(cond("change.labelsAdded", "includes", "agent-approved"), context)).toBe(true);
+    expect(holds(cond("issue.labels", "includes", "ci-green"), context)).toBe(true);
+    expect(holds(cond("issue.labels", "includes", "approved"), context)).toBe(false);
+    expect(holds(cond("issue.identifier", "includes", "HLA-1"), context)).toBe(false);
+    expect(holds(cond("pr.labels", "includes", "x"), context)).toBe(false);
+  });
+
   it("reads a missing value as empty text", () => {
     expect(holds(cond("event.payload.changes.priority.to", "equals", ""), context)).toBe(true);
     expect(holds(cond("event.payload.changes.priority.to", "not_equals", "high"), context)).toBe(true);
@@ -37,9 +46,10 @@ describe("conditions", () => {
   });
 
   it("refuses a bad path, an unknown operator and a starts_with or contains without a value", () => {
-    expect(() => cond("secrets.x", "equals", "y")).toThrow(/starts with event, issue, pr, webhook/);
+    expect(() => cond("secrets.x", "equals", "y")).toThrow(/starts with event, change, issue, pr, webhook/);
     expect(() => cond("event.eventType", "matches", "y")).toThrow(/operator must be one of/);
     expect(() => cond("event.eventType", "starts_with", "")).toThrow(/needs a value for starts_with/);
+    expect(() => cond("change.labelsAdded", "includes", "")).toThrow(/needs a value for includes/);
     expect(() => parseCondition({ operator: "exists" }, "condition 2")).toThrow(/condition 2 needs a path/);
   });
 
@@ -49,6 +59,6 @@ describe("conditions", () => {
       conditions: [{ path: "event.payload.changes.status.to", operator: "equals", value: "in_review" }, { path: "event.x", operator: "nope" }],
     }] });
     expect(webhooks).toEqual([]);
-    expect(errors).toEqual(['webhook "reviews" condition 2 operator must be one of equals, not_equals, starts_with, contains, exists, not_exists']);
+    expect(errors).toEqual(['webhook "reviews" condition 2 operator must be one of equals, not_equals, starts_with, contains, includes, exists, not_exists']);
   });
 });

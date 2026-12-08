@@ -62,17 +62,17 @@ const manifest: PaperclipPluginManifestV1 = {
               type: "array",
               title: "Conditions (optional)",
               description:
-                "Post an event only when every condition holds. Paths are the template's (event, issue, pr, webhook); values " +
-                "compare as text. A PR handed to the reviewer: event issue.updated with event.payload.changes.status.to equals " +
-                "in_review. A builder's ready: event issue.comment.created with event.payload.bodySnippet starts_with " +
-                "\"Ready for review: PR #\".",
+                "Post an event only when every condition holds. Paths are the template's (event, change, issue, pr, webhook); " +
+                "values compare as text, and includes tests a list's items. A label added: event issue.updated with " +
+                "change.labelsAdded includes the label's name (an HL7 reviewer's approval: agent-approved). A PR handed to the " +
+                "reviewer: event issue.updated with event.payload.changes.status.to equals in_review.",
               items: {
                 type: "object",
                 required: ["path", "operator"],
                 properties: {
                   path: { type: "string", title: "Path", description: "e.g. event.payload.changes.status.to" },
                   operator: { type: "string", title: "Operator", enum: [...CONDITION_OPERATORS], default: "equals" },
-                  value: { type: "string", title: "Value", description: "Ignored by exists and not_exists." },
+                  value: { type: "string", title: "Value", description: "Ignored by exists and not_exists; for includes, one item of the list, e.g. agent-approved." },
                 },
               },
             },
@@ -109,7 +109,8 @@ const manifest: PaperclipPluginManifestV1 = {
               description:
                 "JSON. A value that is only {{ path }} becomes that value with its type kept; {{ path }} inside text is inserted as text; " +
                 "{{ path ?? \"fallback\" }} gives a fallback. Paths start at event (eventId, eventType, occurredAt, actorId, actorType, " +
-                "entityId, entityType, companyId, payload), issue (id, identifier, title, status, priority, projectId, assigneeAgentId), " +
+                "entityId, entityType, companyId, payload), change (labelsAdded: the names of the labels the update added), issue (id, " +
+                "identifier, title, status, priority, projectId, assigneeAgentId, labels: its label names), " +
                 "pr (url, id, title, status, reviewState, provider) or webhook (name). issue and pr are null when the event has no issue " +
                 "or the issue has no pull request.",
               default: EXAMPLE_TEMPLATE,

@@ -1,7 +1,9 @@
 import { definePlugin, PLUGIN_EVENT_TYPES, runWorker, type PluginContext, type PluginEvent } from "@paperclipai/plugin-sdk";
 import { allHold, conditionRoot } from "./conditions.js";
 import { readWebhooks, type Webhook } from "./config.js";
-import { issueIdOf, pullRequestOf, summarizeIssue, type IssueSummary, type PullRequestSummary } from "./context.js";
+import {
+  changeOf, issueIdOf, pullRequestOf, summarizeIssue, type ChangeSummary, type IssueSummary, type PullRequestSummary,
+} from "./context.js";
 import {
   alreadyDelivered, buildRequest, deliver, pendingKey, recordAttempt, send, updateState, type PendingDelivery,
 } from "./delivery.js";
@@ -27,37 +29,40 @@ async function webhooksFor(ctx: PluginContext, companyId: string): Promise<Webho
   return webhooks;
 }
 
-/** The issue and pull request an event concerns, looked up only when a template reads them. */
+/**
+ * The issue and pull request an event concerns, and what its update changed, looked up only when a webhook reads them.
+ * `change` names labels from the issue's labels, so it needs the issue read.
+ */
 async function issueContext(
   ctx: PluginContext, event: PluginEvent, needIssue: boolean, needPr: boolean,
-): Promise<{ issue: IssueSummary | null; pr: PullRequestSummary | null }> {
+): Promise<{ change: ChangeSummary; issue: IssueSummary | null; pr: PullRequestSummary | null }> {
   const issueId = issueIdOf(event);
-  if (!issueId || (!needIssue && !needPr)) return { issue: null, pr: null };
+  if (!issueId || (!needIssue && !needPr)) return { change: changeOf(event, null), issue: null, pr: null };
   const [issue, products] = await Promise.all([
     needIssue ? ctx.issues.get(issueId, event.companyId) : Promise.resolve(null),
     needPr ? ctx.issues.workProducts.list(issueId, event.companyId) : Promise.resolve([]),
   ]);
-  return { issue: summarizeIssue(issue), pr: pullRequestOf(products) };
+  return { change: changeOf(event, issue), issue: summarizeIssue(issue), pr: pullRequestOf(products) };
 }
 
 /** Whether a webhook reads a root, in its template or its conditions. */
-const reads = (webhook: Webhook, root: "issue" | "pr") =>
+const reads = (webhook: Webhook, root: "change" | "issue" | "pr") =>
   webhook.template.roots.has(root) || webhook.conditions.some((c) => conditionRoot(c) === root);
 
 async function handleEvent(ctx: PluginContext, event: PluginEvent): Promise<void> {
   // Conditions on the event alone are tested before any lookup, so a busy event type such as issue.updated costs no
   // issue or pull request read for the webhooks it doesn't match.
-  const eventOnly = { event, issue: null, pr: null };
+  const eventOnly = { event, change: null, issue: null, pr: null };
   const matching = (await webhooksFor(ctx, event.companyId)).filter((w) =>
     w.enabled && w.events.includes(event.eventType)
     && allHold(w.conditions.filter((c) => conditionRoot(c) === "event" || conditionRoot(c) === "webhook"),
       { ...eventOnly, webhook: { name: w.name } }));
   if (matching.length === 0) return;
-  const needIssue = matching.some((w) => reads(w, "issue"));
+  const needIssue = matching.some((w) => reads(w, "issue") || reads(w, "change"));
   const needPr = matching.some((w) => reads(w, "pr"));
-  const { issue, pr } = await issueContext(ctx, event, needIssue, needPr);
+  const { change, issue, pr } = await issueContext(ctx, event, needIssue, needPr);
   for (const webhook of matching) {
-    const context = { event, issue, pr, webhook: { name: webhook.name } };
+    const context = { event, change, issue, pr, webhook: { name: webhook.name } };
     if (!allHold(webhook.conditions, context)) continue;
     if (await alreadyDelivered(ctx, event.companyId, event.eventId, webhook.name)) continue;
     const body = JSON.stringify(renderTemplate(webhook.template, context));
