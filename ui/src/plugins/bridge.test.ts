@@ -284,6 +284,7 @@ describe("plugin SDK markdown component bridge", () => {
     expect(registry.AssigneePicker).toBeTypeOf("function");
     expect(registry.ProjectPicker).toBeTypeOf("function");
     expect(registry.ManagedRoutinesList).toBeTypeOf("function");
+    expect(registry.PluginConfigForm).toBeTypeOf("function");
   });
 
   it("renders plugin-provided markdown components when registered by the host", () => {

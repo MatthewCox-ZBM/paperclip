@@ -946,6 +946,7 @@ Paperclip surface:
 | `AssigneePicker` | Selecting an agent or board user with the same picker as the new issue pane |
 | `ProjectPicker` | Selecting a project with the same picker as the new issue pane |
 | `ManagedRoutinesList` | Showing plugin-managed routines in settings UI |
+| `PluginConfigForm` | Showing the host settings form for your `instanceConfigSchema` inside your own `settingsPage`, e.g. one tab per group of `fields` |
 
 #### Shared Markdown Components
 
