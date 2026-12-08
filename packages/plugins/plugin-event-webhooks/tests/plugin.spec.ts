@@ -4,7 +4,7 @@ import type { Issue, IssueWorkProduct } from "@paperclipai/plugin-sdk";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest, { RETRY_JOB_KEY } from "../src/manifest.js";
 import plugin, { retryDue } from "../src/worker.js";
-import { logKey, PENDING_KEY, type DeliveryRecord, type PendingDelivery } from "../src/delivery.js";
+import { logKey, pendingKey, type DeliveryRecord, type PendingDelivery } from "../src/delivery.js";
 
 const COMPANY = "test-company";
 const PR_URL = "https://bitbucket.org/zimbio/emrintegrationservice/pull-requests/829";
@@ -123,7 +123,7 @@ describe("event webhooks", () => {
     const log = harness.getState(logKey(COMPANY)) as DeliveryRecord[];
     expect(log[0]).toMatchObject({ ok: false, status: 503, error: "HTTP 503: down", attempt: 1 });
     expect(log[0]!.retryAt).not.toBeNull();
-    const pending = harness.getState(PENDING_KEY) as PendingDelivery[];
+    const pending = harness.getState(pendingKey(COMPANY)) as PendingDelivery[];
     expect(pending).toHaveLength(1);
 
     await harness.runJob(RETRY_JOB_KEY);
@@ -132,7 +132,7 @@ describe("event webhooks", () => {
     await retryDue(harness.ctx, new Date(Date.parse(pending[0]!.nextAt) + 1000));
     expect(sent()).toHaveLength(2);
     expect(sent()[1]!.rawBody).toBe(sent()[0]!.rawBody);
-    expect(harness.getState(PENDING_KEY)).toEqual([]);
+    expect(harness.getState(pendingKey(COMPANY))).toEqual([]);
     expect((harness.getState(logKey(COMPANY)) as DeliveryRecord[])[0]).toMatchObject({ ok: true, attempt: 2 });
   });
 

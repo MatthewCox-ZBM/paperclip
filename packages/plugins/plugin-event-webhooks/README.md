@@ -82,7 +82,10 @@ such as a Bitbucket pull request's page. `issue` and `pr` are looked up only whe
 - Paperclip delivers events at least once. The plugin skips an event a webhook has already received, and receivers
   can use `X-Paperclip-Event-Id` to do the same.
 - A request times out after 10 seconds. A failure (no answer, or a status outside 2xx) is retried by the
-  `retry-deliveries` job with the same body: 5 attempts in all, 1, 2, 4 and 8 minutes apart.
+  `retry-deliveries` job with the same body: 5 attempts in all, 1, 2, 4 and 8 minutes apart. Failed deliveries wait
+  in each company's plugin state (`pending-deliveries`). The job retries them for each company whose settings the host
+  sends the worker (at start, and on each save) and each company an event arrives for, naming that company on every
+  call: a job runs outside any host invocation, and the host admits such a call only for a configured company.
 - Each company's last 100 attempts are kept in plugin state (`delivery-log`), with status, error and next retry.
 
 To verify a signature, compute `HMAC-SHA256(secret, raw request body)` as hex and compare it with the header after

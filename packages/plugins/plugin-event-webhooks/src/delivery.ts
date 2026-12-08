@@ -42,7 +42,11 @@ export interface SendResult {
 
 export const logKey = (companyId: string): ScopeKey => ({ scopeKind: "company", scopeId: companyId, stateKey: "delivery-log" });
 export const deliveredKey = (companyId: string): ScopeKey => ({ scopeKind: "company", scopeId: companyId, stateKey: "delivered" });
-export const PENDING_KEY: ScopeKey = { scopeKind: "instance", stateKey: "pending-deliveries" };
+/**
+ * A company's failed deliveries waiting for the retry job. Company-scoped, like all this plugin's state: the job runs
+ * outside any host invocation, and the host admits such a call only for a company the plugin is configured for.
+ */
+export const pendingKey = (companyId: string): ScopeKey => ({ scopeKind: "company", scopeId: companyId, stateKey: "pending-deliveries" });
 
 /** Serialises read-modify-write of one state key within this worker, so concurrent events don't drop each other's writes. */
 const locks = new Map<string, Promise<unknown>>();
@@ -84,10 +88,13 @@ export async function buildRequest(
   return { method: "POST", headers, body };
 }
 
-/** POST through the host's outbound HTTP, which refuses private and loopback addresses. A 2xx answer is success. */
-export async function send(ctx: PluginContext, url: string, init: RequestInit): Promise<SendResult> {
+/**
+ * POST through the host's outbound HTTP, which refuses private and loopback addresses. A 2xx answer is success.
+ * `companyId` lets the host admit the call from the retry job, which runs outside any host invocation.
+ */
+export async function send(ctx: PluginContext, url: string, init: RequestInit, companyId: string): Promise<SendResult> {
   try {
-    const response = await ctx.http.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    const response = await ctx.http.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }, { companyId });
     if (response.ok) return { ok: true, status: response.status, error: null };
     const text = (await response.text().catch(() => "")).slice(0, 200);
     return { ok: false, status: response.status, error: `HTTP ${response.status}${text ? `: ${text}` : ""}` };
@@ -120,7 +127,7 @@ export async function recordAttempt(
     await updateState<string[]>(ctx, deliveredKey(companyId), (done) => [`${delivery.eventId}|${delivery.webhook}`, ...done].slice(0, DELIVERED_LIMIT), []);
   }
   if (retryAt) {
-    await updateState<PendingDelivery[]>(ctx, PENDING_KEY, (pending) => [...pending, { ...delivery, nextAt: retryAt }].slice(-PENDING_LIMIT), []);
+    await updateState<PendingDelivery[]>(ctx, pendingKey(companyId), (pending) => [...pending, { ...delivery, nextAt: retryAt }].slice(-PENDING_LIMIT), []);
   }
   return record;
 }
@@ -139,7 +146,7 @@ export async function deliver(
   body: string,
 ): Promise<DeliveryRecord> {
   const init = await buildRequest(ctx, event.companyId, webhook, event, body);
-  const result = await send(ctx, webhook.url, init);
+  const result = await send(ctx, webhook.url, init, event.companyId);
   return recordAttempt(ctx, event.companyId, {
     companyId: event.companyId, webhook: webhook.name, eventId: event.eventId, eventType: event.eventType, body, attempt: 1,
   }, result);
