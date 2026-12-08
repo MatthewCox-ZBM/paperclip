@@ -1,4 +1,5 @@
 import { definePlugin, PLUGIN_EVENT_TYPES, runWorker, type PluginContext, type PluginEvent } from "@paperclipai/plugin-sdk";
+import { allHold, conditionRoot } from "./conditions.js";
 import { readWebhooks, type Webhook } from "./config.js";
 import { issueIdOf, pullRequestOf, summarizeIssue, type IssueSummary, type PullRequestSummary } from "./context.js";
 import {
@@ -33,15 +34,27 @@ async function issueContext(
   return { issue: summarizeIssue(issue), pr: pullRequestOf(products) };
 }
 
+/** Whether a webhook reads a root, in its template or its conditions. */
+const reads = (webhook: Webhook, root: "issue" | "pr") =>
+  webhook.template.roots.has(root) || webhook.conditions.some((c) => conditionRoot(c) === root);
+
 async function handleEvent(ctx: PluginContext, event: PluginEvent): Promise<void> {
-  const matching = (await webhooksFor(ctx, event.companyId)).filter((w) => w.enabled && w.events.includes(event.eventType));
+  // Conditions on the event alone are tested before any lookup, so a busy event type such as issue.updated costs no
+  // issue or pull request read for the webhooks it doesn't match.
+  const eventOnly = { event, issue: null, pr: null };
+  const matching = (await webhooksFor(ctx, event.companyId)).filter((w) =>
+    w.enabled && w.events.includes(event.eventType)
+    && allHold(w.conditions.filter((c) => conditionRoot(c) === "event" || conditionRoot(c) === "webhook"),
+      { ...eventOnly, webhook: { name: w.name } }));
   if (matching.length === 0) return;
-  const needIssue = matching.some((w) => w.template.roots.has("issue"));
-  const needPr = matching.some((w) => w.template.roots.has("pr"));
+  const needIssue = matching.some((w) => reads(w, "issue"));
+  const needPr = matching.some((w) => reads(w, "pr"));
   const { issue, pr } = await issueContext(ctx, event, needIssue, needPr);
   for (const webhook of matching) {
+    const context = { event, issue, pr, webhook: { name: webhook.name } };
+    if (!allHold(webhook.conditions, context)) continue;
     if (await alreadyDelivered(ctx, event.companyId, event.eventId, webhook.name)) continue;
-    const body = JSON.stringify(renderTemplate(webhook.template, { event, issue, pr, webhook: { name: webhook.name } }));
+    const body = JSON.stringify(renderTemplate(webhook.template, context));
     const record = await deliver(ctx, event, webhook, body);
     if (!record.ok) {
       ctx.logger.warn(`event webhooks: "${webhook.name}" failed for ${event.eventType} ${event.eventId}: ${record.error}`,

@@ -1,4 +1,5 @@
 import { PLUGIN_EVENT_TYPES } from "@paperclipai/plugin-sdk";
+import { parseCondition, type Condition } from "./conditions.js";
 import { compileTemplate, TemplateError, type CompiledTemplate } from "./template.js";
 
 /** A Paperclip secret chosen with the settings page's secret picker. */
@@ -19,6 +20,8 @@ export interface Webhook {
   url: string;
   /** Core event types (`issue.created`, `agent.run.finished`, ...). */
   events: string[];
+  /** All must hold for an event to be posted; none means every listed event is. */
+  conditions: Condition[];
   headers: WebhookHeader[];
   /** Sent as `Authorization: Bearer <secret>`. */
   authToken: SecretRef | null;
@@ -84,6 +87,15 @@ export function readWebhooks(config: Record<string, unknown>): ReadWebhooks {
       if (!CORE_EVENTS.has(event)) problems.push(`"${event}" isn't a Paperclip event type`);
     }
 
+    const conditions: Condition[] = [];
+    (Array.isArray(item.conditions) ? item.conditions : []).forEach((raw, i) => {
+      try {
+        conditions.push(parseCondition(raw, `condition ${i + 1}`));
+      } catch (error) {
+        problems.push((error as Error).message);
+      }
+    });
+
     const headers: WebhookHeader[] = [];
     for (const header of Array.isArray(item.headers) ? item.headers : []) {
       const h = (header ?? {}) as Record<string, unknown>;
@@ -115,7 +127,7 @@ export function readWebhooks(config: Record<string, unknown>): ReadWebhooks {
       return;
     }
     webhooks.push({
-      name, enabled: item.enabled !== false, url, events, headers,
+      name, enabled: item.enabled !== false, url, events, conditions, headers,
       authToken: authToken as SecretRef | null, signingSecret: signingSecret as SecretRef | null,
       bodyTemplate, template: template!,
     });

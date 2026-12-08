@@ -1,4 +1,5 @@
 import { PLUGIN_EVENT_TYPES, type PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
+import { CONDITION_OPERATORS } from "./conditions.js";
 
 export const PLUGIN_ID = "paperclip.event-webhooks";
 export const RETRY_JOB_KEY = "retry-deliveries";
@@ -54,6 +55,24 @@ const manifest: PaperclipPluginManifestV1 = {
               title: "Events",
               description: "The events this webhook receives.",
               items: { type: "string", enum: [...PLUGIN_EVENT_TYPES] },
+            },
+            conditions: {
+              type: "array",
+              title: "Conditions (optional)",
+              description:
+                "Post an event only when every condition holds. Paths are the template's (event, issue, pr, webhook); values " +
+                "compare as text. A PR handed to the reviewer: event issue.updated with event.payload.changes.status.to equals " +
+                "in_review. A builder's ready: event issue.comment.created with event.payload.bodySnippet starts_with " +
+                "\"Ready for review: PR #\".",
+              items: {
+                type: "object",
+                required: ["path", "operator"],
+                properties: {
+                  path: { type: "string", title: "Path", description: "e.g. event.payload.changes.status.to" },
+                  operator: { type: "string", title: "Operator", enum: [...CONDITION_OPERATORS], default: "equals" },
+                  value: { type: "string", title: "Value", description: "Ignored by exists and not_exists." },
+                },
+              },
             },
             headers: {
               type: "array",
