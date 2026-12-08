@@ -271,6 +271,7 @@ export type {
   PluginIssueRelationsClient,
   PluginIssueRelationSummary,
   PluginIssueWorkProductsClient,
+  PluginHttpFetchOptions,
   PluginIssueCheckoutOwnership,
   PluginIssueWakeupResult,
   PluginIssueWakeupBatchResult,
