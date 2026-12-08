@@ -3,7 +3,7 @@ import { allHold, conditionRoot } from "./conditions.js";
 import { readWebhooks, type Webhook } from "./config.js";
 import { issueIdOf, pullRequestOf, summarizeIssue, type IssueSummary, type PullRequestSummary } from "./context.js";
 import {
-  alreadyDelivered, buildRequest, deliver, PENDING_KEY, recordAttempt, send, updateState, type PendingDelivery,
+  alreadyDelivered, buildRequest, deliver, pendingKey, recordAttempt, send, updateState, type PendingDelivery,
 } from "./delivery.js";
 import { RETRY_JOB_KEY } from "./manifest.js";
 import { renderTemplate } from "./template.js";
@@ -11,6 +11,11 @@ import { renderTemplate } from "./template.js";
 /** A company's webhooks are read once and kept until its settings change (onConfigChanged) or CONFIG_TTL_MS passes. */
 const CONFIG_TTL_MS = 60_000;
 const configCache = new Map<string, { at: number; webhooks: Webhook[] }>();
+/**
+ * The companies the retry job looks after: each company whose settings the host replays to the worker at start or
+ * sends on a save (onConfigChanged), and each company an event arrives for.
+ */
+const knownCompanies = new Set<string>();
 
 async function webhooksFor(ctx: PluginContext, companyId: string): Promise<Webhook[]> {
   const cached = configCache.get(companyId);
@@ -39,6 +44,7 @@ const reads = (webhook: Webhook, root: "issue" | "pr") =>
   webhook.template.roots.has(root) || webhook.conditions.some((c) => conditionRoot(c) === root);
 
 async function handleEvent(ctx: PluginContext, event: PluginEvent): Promise<void> {
+  knownCompanies.add(event.companyId);
   // Conditions on the event alone are tested before any lookup, so a busy event type such as issue.updated costs no
   // issue or pull request read for the webhooks it doesn't match.
   const eventOnly = { event, issue: null, pr: null };
@@ -63,22 +69,27 @@ async function handleEvent(ctx: PluginContext, event: PluginEvent): Promise<void
   }
 }
 
-/** Send every queued delivery that is due, once each; one still failing is queued again by recordAttempt. */
-async function retryDue(ctx: PluginContext, now = new Date()): Promise<void> {
-  let due: PendingDelivery[] = [];
-  await updateState<PendingDelivery[]>(ctx, PENDING_KEY, (pending) => {
-    due = pending.filter((p) => new Date(p.nextAt) <= now);
-    return pending.filter((p) => new Date(p.nextAt) > now);
-  }, []);
-  for (const item of due) {
-    const webhook = (await webhooksFor(ctx, item.companyId)).find((w) => w.name === item.webhook && w.enabled);
-    if (!webhook) {
-      ctx.logger.info(`event webhooks: dropped a retry of ${item.eventType} ${item.eventId}: "${item.webhook}" is gone or disabled`);
-      continue;
+/**
+ * Send every queued delivery that is due, once each, company by company; one still failing is queued again by
+ * recordAttempt. Every call names its company, since the job runs outside any host invocation.
+ */
+async function retryDue(ctx: PluginContext, now = new Date(), companies: Iterable<string> = knownCompanies): Promise<void> {
+  for (const companyId of [...companies]) {
+    let due: PendingDelivery[] = [];
+    await updateState<PendingDelivery[]>(ctx, pendingKey(companyId), (pending) => {
+      due = pending.filter((p) => new Date(p.nextAt) <= now);
+      return pending.filter((p) => new Date(p.nextAt) > now);
+    }, []);
+    for (const item of due) {
+      const webhook = (await webhooksFor(ctx, companyId)).find((w) => w.name === item.webhook && w.enabled);
+      if (!webhook) {
+        ctx.logger.info(`event webhooks: dropped a retry of ${item.eventType} ${item.eventId}: "${item.webhook}" is gone or disabled`);
+        continue;
+      }
+      const init = await buildRequest(ctx, companyId, webhook, item, item.body);
+      const result = await send(ctx, webhook.url, init, companyId);
+      await recordAttempt(ctx, companyId, { ...item, attempt: item.attempt + 1 }, result);
     }
-    const init = await buildRequest(ctx, item.companyId, webhook, item, item.body);
-    const result = await send(ctx, webhook.url, init);
-    await recordAttempt(ctx, item.companyId, { ...item, attempt: item.attempt + 1 }, result);
   }
 }
 
@@ -95,8 +106,12 @@ const plugin = definePlugin({
   },
 
   async onConfigChanged(_newConfig, context) {
-    if (context?.companyId) configCache.delete(context.companyId);
-    else configCache.clear();
+    if (context?.companyId) {
+      configCache.delete(context.companyId);
+      knownCompanies.add(context.companyId);
+    } else {
+      configCache.clear();
+    }
   },
 
   async onValidateConfig(config) {

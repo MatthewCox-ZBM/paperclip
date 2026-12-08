@@ -723,7 +723,17 @@ export interface PluginHttpClient {
    * @param init - Standard `RequestInit` options
    * @returns The response
    */
-  fetch(url: string, init?: RequestInit): Promise<Response>;
+  fetch(url: string, init?: RequestInit, options?: PluginHttpFetchOptions): Promise<Response>;
+}
+
+/** Options for `ctx.http.fetch`. */
+export interface PluginHttpFetchOptions {
+  /**
+   * The company the request is made for. Needed only outside a host invocation (a scheduled job or a timer): the host
+   * admits such a call for a company the plugin is configured for and refuses it while other invocations are in
+   * flight otherwise. Inside an event, tool or action invocation the host already knows the company.
+   */
+  companyId?: string;
 }
 
 /**
