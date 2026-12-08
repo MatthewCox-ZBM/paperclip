@@ -1,0 +1,106 @@
+import type { StatusBadgeVariant } from "@paperclipai/plugin-sdk/ui";
+import { PAGE_ROUTE } from "../manifest.js";
+import type { RecordKind } from "../contract.js";
+import type { ExchangeEntry, RecordRow } from "../records.js";
+
+export const KIND_LABELS: Record<RecordKind, string> = { decision: "Decision", audit: "Release audit", agreement: "Agreement" };
+export const KIND_FILTERS = ["all", "decision", "audit", "agreement"] as const;
+export type KindFilter = (typeof KIND_FILTERS)[number];
+
+export interface Route {
+  issueId: string | null;
+  comment: string | null;
+  project: string;
+  kind: KindFilter;
+}
+
+export function readRoute(pathname: string, search: string): Route {
+  const segments = pathname.split("/").filter(Boolean);
+  const at = segments.indexOf(PAGE_ROUTE);
+  const rest = at >= 0 ? segments.slice(at + 1) : [];
+  const query = new URLSearchParams(search);
+  const kind = query.get("kind");
+  return {
+    issueId: rest[0] ?? null,
+    comment: rest[1] ?? null,
+    project: query.get("project") ?? "all",
+    kind: (KIND_FILTERS as readonly string[]).includes(kind ?? "") ? (kind as KindFilter) : "all",
+  };
+}
+
+export function listPath(route: Pick<Route, "project" | "kind">): string {
+  const query = new URLSearchParams();
+  if (route.project !== "all") query.set("project", route.project);
+  if (route.kind !== "all") query.set("kind", route.kind);
+  const text = query.toString();
+  return `/${PAGE_ROUTE}${text ? `?${text}` : ""}`;
+}
+
+export function detailPath(row: RecordRow, route: Route): string {
+  const base = `/${PAGE_ROUTE}/${row.issueId}${row.commentPrefix ? `/${row.commentPrefix}` : ""}`;
+  const list = listPath(route);
+  const at = list.indexOf("?");
+  return at >= 0 ? `${base}${list.slice(at)}` : base;
+}
+
+export function formatTime(value: string | null): string {
+  if (!value) return "";
+  return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+export function outcome(row: RecordRow): { label: string; status: StatusBadgeVariant } {
+  if (row.kind === "agreement") {
+    const who = row.party ? `the ${row.party}` : "another agent";
+    return { label: `Agreed with ${who}${row.about ? ` (${row.about})` : ""}`, status: "info" };
+  }
+  if (row.kind === "audit") {
+    if (row.state !== "ruled") return { label: "Audit pending", status: "pending" };
+    if (!row.flagged || row.flagged.length === 0) return { label: "Nothing flagged", status: "ok" };
+    return { label: `Flagged ${row.flagged.join(", ")}`, status: "warning" };
+  }
+  switch (row.state) {
+    case "proposed":
+      return { label: `Waiting for a verdict (proposal ${row.proposal ?? "?"})`, status: "pending" };
+    case "decided":
+      return { label: `Decided: Option ${row.option ?? "?"}`, status: "ok" };
+    case "rejected":
+      return { label: `Rejected proposal ${row.proposal ?? "?"}`, status: "warning" };
+    case "reserved":
+      return { label: `Reserved for a person${row.category ? `: ${row.category}` : ""}`, status: "warning" };
+    case "exhausted":
+      return { label: "Proposals used up", status: "warning" };
+    case "developer":
+      return { label: "With a person", status: "warning" };
+    case "answered":
+      return { label: "Answered by a person", status: "info" };
+    case "overruled":
+      return { label: `Overruled (was Option ${row.option ?? "?"})`, status: "error" };
+    default:
+      return { label: "No state", status: "pending" };
+  }
+}
+
+export function stepLabel(entry: ExchangeEntry): string | null {
+  switch (entry.step) {
+    case "proposal":
+      return `Proposal ${entry.proposal ?? "?"}`;
+    case "verdict":
+      if (entry.verdict === "decided") return `Verdict: Option ${entry.option ?? "?"}`;
+      if (entry.verdict === "reserved") return `Verdict: reserved${entry.category ? ` (${entry.category})` : ""}`;
+      return `Verdict: ${entry.verdict ?? "?"}`;
+    case "progress":
+      return `Progress on proposal ${entry.proposal ?? "?"}`;
+    case "developer":
+      return "Put to a person";
+    case "answered":
+      return "A person answered";
+    case "overruled":
+      return "A person overruled";
+    case "audit-verdict":
+      return `Audit result: ${entry.flagged && entry.flagged.length > 0 ? `flagged ${entry.flagged.join(", ")}` : "nothing flagged"}`;
+    case "agreement":
+      return `Agreement${entry.party ? ` with the ${entry.party}` : ""}${entry.about ? ` (${entry.about})` : ""}`;
+    default:
+      return null;
+  }
+}
