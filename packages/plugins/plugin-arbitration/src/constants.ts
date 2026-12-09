@@ -12,7 +12,3 @@ export const ANALYST_AGENT_KEY = "analyst";
 export const CONFIG_KEYS = {
   analysisEnabled: "analysisEnabled",
 } as const;
-
-export function analysisStreamChannel(issueId: string): string {
-  return `analysis:${issueId}`;
-}

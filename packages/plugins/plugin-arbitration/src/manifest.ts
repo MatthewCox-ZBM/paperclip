@@ -11,7 +11,7 @@ const ANALYST_INSTRUCTIONS = readFileSync(new URL("../agents/analyst/AGENTS.md",
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.3.0",
+  version: "0.3.1",
   displayName: "Arbitration",
   description: "Lists the decisions your agents made, per project, from the Arbitration labels your team's tooling writes on issues, shows each decision's full exchange, records your review of it (approved or flagged, with an optional note), and on request has its own analyst agent post a synopsis of a decision on the decision's issue without waking any agent.",
   author: "Paperclip contributors",

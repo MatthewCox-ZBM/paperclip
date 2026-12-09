@@ -1,4 +1,4 @@
-import type { AnalysisStatus, AnalysisView } from "./analysis.js";
+import type { AnalysisView } from "./analysis.js";
 import type { AgentSummary, ExchangeEntry, RecordRow } from "./records.js";
 import type { DecisionReview, ReviewStatus } from "./reviews.js";
 
@@ -37,10 +37,4 @@ export interface ReviewResult {
 export interface AnalyzeResult {
   analysisId: string;
   runId: string;
-}
-
-export interface AnalysisStreamEvent {
-  type: "analysis";
-  analysisId: string;
-  status: AnalysisStatus;
 }

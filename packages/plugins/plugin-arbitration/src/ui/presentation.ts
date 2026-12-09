@@ -139,8 +139,23 @@ export function snapshotLabel(snapshot: RecordSnapshot): string {
   return parts.join(", ");
 }
 
+/** How often the record page reloads while an analysis of the record runs: Paperclip serves no plugin streams here. */
+export const ANALYSIS_REFRESH_MS = 10_000;
+
 export function analysisBadgeLabel(badge: AnalysisBadge): { label: string; status: StatusBadgeVariant } {
   return badge === "current" ? { label: "Analysis", status: "info" } : { label: "Analysis (superseded)", status: "pending" };
+}
+
+/**
+ * The text of a failed plugin action. The host's bridge rejects with a plain
+ * `PluginBridgeError` object (`{ code, message, details? }`), not an `Error`.
+ */
+export function failureText(cause: unknown): string {
+  if (cause instanceof Error) return cause.message;
+  if (typeof cause === "object" && cause !== null && "message" in cause && typeof cause.message === "string") {
+    return cause.message;
+  }
+  return typeof cause === "string" ? cause : "The action failed without a message";
 }
 
 export function analysisFailureText(analysis: Pick<DecisionAnalysis, "status" | "error">): string {

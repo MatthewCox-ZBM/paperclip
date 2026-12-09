@@ -7,6 +7,7 @@ import {
   analysisBadges,
   analysisCommentBody,
   analysisView,
+  analystInSetup,
   buildAnalysisMessage,
   checkReply,
   exchangeIndex,
@@ -14,6 +15,7 @@ import {
   needsConfirmation,
   sqlAnalysisStore,
   stripAgentMentions,
+  waitForAnalystSetup,
   withScopeRetry,
   type DecisionAnalysis,
 } from "../src/analysis.js";
@@ -225,6 +227,41 @@ describe("withScopeRetry", () => {
       throw new Error("Missing or unknown invocation scope");
     }, [0, 0], noWait)).rejects.toThrow("invocation scope");
     expect(calls).toBe(3);
+  });
+});
+
+describe("waitForAnalystSetup", () => {
+  const noWait = async () => {};
+
+  it("knows the lifecycle states Paperclip creates an agent in", () => {
+    expect(analystInSetup({ lifecycleState: "preparing" })).toBe(true);
+    expect(analystInSetup({ lifecycleState: "verifying" })).toBe(true);
+    expect(analystInSetup({ lifecycleState: "ready" })).toBe(false);
+    expect(analystInSetup({ lifecycleState: "paused" })).toBe(false);
+    expect(analystInSetup({})).toBe(false);
+  });
+
+  it("returns a ready analyst without reading it again", async () => {
+    let reads = 0;
+    const ready = { id: "a", lifecycleState: "ready" };
+    expect(await waitForAnalystSetup(ready, async () => { reads += 1; return ready; }, [0, 0], noWait)).toBe(ready);
+    expect(reads).toBe(0);
+  });
+
+  it("reads the analyst after each delay until Paperclip has set it up", async () => {
+    const readings = [{ id: "a", lifecycleState: "verifying" }, { id: "a", lifecycleState: "ready" }];
+    const slept: number[] = [];
+    const result = await waitForAnalystSetup({ id: "a", lifecycleState: "preparing" }, async () => readings.shift()!, [10, 20, 30], async (ms) => { slept.push(ms); });
+    expect(result).toEqual({ id: "a", lifecycleState: "ready" });
+    expect(slept).toEqual([10, 20]);
+  });
+
+  it("gives up after its last delay with the last reading, or null when the analyst is gone", async () => {
+    let reads = 0;
+    const preparing = { id: "a", lifecycleState: "preparing" };
+    expect(await waitForAnalystSetup(preparing, async () => { reads += 1; return preparing; }, [0, 0], noWait)).toBe(preparing);
+    expect(reads).toBe(2);
+    expect(await waitForAnalystSetup(preparing, async () => null, [0, 0], noWait)).toBeNull();
   });
 });
 

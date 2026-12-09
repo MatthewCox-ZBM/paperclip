@@ -12,6 +12,9 @@ export const ANALYSIS_STALE_AFTER_MS = ANALYSIS_LISTEN_WINDOW_MS + 2 * 60 * 1000
 export const OPEN_DECISION_STATES: readonly DecisionState[] = ["proposed", "rejected", "reserved", "developer"];
 export const REPLY_HEADINGS = ["## 1. Problem encountered", "## 2. Rejected proposals", "## 3. Approved proposal"] as const;
 export const SCOPE_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 4000];
+/** Paperclip creates every agent paused in one of these lifecycle states, then readies it moments later. */
+export const ANALYST_SETUP_STATES: readonly string[] = ["preparing", "verifying"];
+export const ANALYST_SETUP_WAIT_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 4000];
 export const INTERRUPTED_BY_RESTART = "The plugin's worker restarted while the analysis ran, so the analyst's reply can't reach the plugin. Analyze again.";
 export const INTERRUPTED_BY_TIMEOUT = "No reply reached the plugin within Paperclip's 30-minute listening window. Analyze again.";
 
@@ -283,10 +286,14 @@ export function isScopeDenied(error: unknown): boolean {
   return /invocation scope/i.test(message);
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function withScopeRetry<T>(
   call: () => Promise<T>,
   delaysMs: readonly number[] = SCOPE_RETRY_DELAYS_MS,
-  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  sleep: (ms: number) => Promise<void> = delay,
 ): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -296,6 +303,30 @@ export async function withScopeRetry<T>(
       await sleep(delaysMs[attempt]);
     }
   }
+}
+
+export function analystInSetup(agent: { lifecycleState?: string | null }): boolean {
+  return typeof agent.lifecycleState === "string" && ANALYST_SETUP_STATES.includes(agent.lifecycleState);
+}
+
+/**
+ * Reads the analyst again after each delay while Paperclip is still setting it
+ * up. Returns the first reading out of setup, or the last reading when the
+ * delays run out (null when the analyst is gone).
+ */
+export async function waitForAnalystSetup<T extends { lifecycleState?: string | null }>(
+  agent: T,
+  read: () => Promise<T | null>,
+  delaysMs: readonly number[] = ANALYST_SETUP_WAIT_DELAYS_MS,
+  sleep: (ms: number) => Promise<void> = delay,
+): Promise<T | null> {
+  let current: T | null = agent;
+  for (const ms of delaysMs) {
+    if (current === null || !analystInSetup(current)) return current;
+    await sleep(ms);
+    current = await read();
+  }
+  return current;
 }
 
 interface AnalysisDbRow {

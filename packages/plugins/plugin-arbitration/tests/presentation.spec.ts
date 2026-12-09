@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   detailPath,
+  failureText,
   listPath,
   matchesReviewFilter,
   outcome,
@@ -79,5 +80,15 @@ describe("review presentation", () => {
     expect(reviewBadge({ state: "flagged", latest: null }).status).toBe("error");
     expect(snapshotLabel({ recordState: "decided", recordOption: "A", recordProposal: 2 } as never)).toBe("decided, Option A, proposal 2");
     expect(snapshotLabel({ recordState: null, recordOption: null, recordProposal: null } as never)).toBe("no state");
+  });
+});
+
+describe("action failures", () => {
+  it("shows the message of the bridge's plain error object, an Error or a string", () => {
+    expect(failureText({ code: "WORKER_ERROR", message: "Arbitration Analyst is paused." })).toBe("Arbitration Analyst is paused.");
+    expect(failureText(new Error("Only a board user can analyze a decision"))).toBe("Only a board user can analyze a decision");
+    expect(failureText("timed out")).toBe("timed out");
+    expect(failureText({ code: "WORKER_ERROR" })).toBe("The action failed without a message");
+    expect(failureText(undefined)).toBe("The action failed without a message");
   });
 });

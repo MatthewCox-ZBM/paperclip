@@ -115,9 +115,12 @@ analysis (a new proposal, an answer, an overrule), so it can be run again.
    reads the analysis in its thread; the plugin refuses an unconfirmed request too.
 2. The plugin creates the analyst for the company the first time (a plugin-managed agent, `claude_local`, model
    `claude-opus-5-5`, effort `xhigh`, run timeout 1,500 seconds, no monthly budget, its instructions in
-   `agents/analyst/AGENTS.md`), opens an agent session with it and sends one message: the decision's labels and an
-   index of its exchange, one line per entry with the comment id and the step the plugin read from its labels. The
-   analyst reads the full text itself through Paperclip's API. The click returns once the run starts.
+   `agents/analyst/AGENTS.md`). Paperclip's runner choice for new agents can store it as `paperclip_runner` instead,
+   keeping the model and effort. Paperclip creates every agent paused while it prepares it, so the first click waits
+   up to eight seconds for that to finish. The plugin then opens an agent session with the analyst and sends one
+   message: the decision's labels and an index of its exchange, one line per entry with the comment id and the step
+   the plugin read from its labels. The analyst reads the full text itself through Paperclip's API. The click returns
+   once the run starts, and the page reloads the record every ten seconds until the analysis ends.
 3. When the run ends, the plugin checks the reply has the three headings, removes any agent mention links, and posts
    it with the analyst as the author. A comment a plugin posts as its own agent wakes no agent: not the issue's
    assignee, not a mentioned agent. The analyst's run itself has no issue, so it locks and comments on nothing.
@@ -137,6 +140,8 @@ or running.
 | A worker restart | The run's reply can't reach the new worker | At start the worker marks every running analysis interrupted. |
 | No reply, or a reply without the three headings | Paperclip sends no reply text when the run's last message opens with a narration phrase | Marks the analysis failed and posts nothing. |
 | A call outside a click | The run's reply arrives outside any click, so posting is allowed only for a company with saved plugin settings | The page and the action refuse until the settings are saved once. |
+| A new agent's setup | Paperclip creates an agent paused, in lifecycle state `preparing` or `verifying`, then readies it | The click waits up to eight seconds; after that the page and the action say the analyst is still being set up. |
+| Plugin streams | This server builds no plugin stream bus, so `GET /api/plugins/:pluginId/bridge/stream/:channel` answers 501 | The page reloads the record every ten seconds while an analysis of it runs, and stops when it ends. |
 
 The analysis is kept in the plugin's table `decision_analyses` (the record as analysed, status `running`, `done`,
 `failed` or `interrupted`, the agent, session, run and comment, the error, who asked and when). It goes when its issue

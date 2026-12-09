@@ -14,6 +14,7 @@ import {
   INTERRUPTED_BY_RESTART,
   INTERRUPTED_BY_TIMEOUT,
   analysisCommentBody,
+  analystInSetup,
   analysisView,
   buildAnalysisMessage,
   checkReply,
@@ -21,13 +22,13 @@ import {
   needsConfirmation,
   sqlAnalysisStore,
   staleCutoff,
+  waitForAnalystSetup,
   withScopeRetry,
-  type AnalysisStatus,
   type AnalysisStore,
   type AnalysisView,
   type DecisionAnalysis,
 } from "./analysis.js";
-import { ACTION_KEYS, ANALYST_AGENT_KEY, CONFIG_KEYS, DATA_KEYS, PLUGIN_ID, analysisStreamChannel } from "./constants.js";
+import { ACTION_KEYS, ANALYST_AGENT_KEY, CONFIG_KEYS, DATA_KEYS, PLUGIN_ID } from "./constants.js";
 import { AGREEMENT_ID_LENGTH } from "./contract.js";
 import {
   agentSummaries,
@@ -51,7 +52,6 @@ import {
   type ReviewStore,
 } from "./reviews.js";
 import type {
-  AnalysisStreamEvent,
   AnalyzeResult,
   ExchangeView,
   ProjectOption,
@@ -118,7 +118,9 @@ function settingsRefusal(companyId: string): string | null {
 }
 
 function analystRefusal(agent: Agent | null): string | null {
-  if (!agent || !UNAVAILABLE_ANALYST_STATUSES.has(agent.status)) return null;
+  if (!agent) return null;
+  if (analystInSetup(agent)) return `Paperclip is still setting up ${agent.name}. Try again in a minute.`;
+  if (!UNAVAILABLE_ANALYST_STATUSES.has(agent.status)) return null;
   if (agent.status === "pending_approval") return `${agent.name} is waiting for a board user's approval.`;
   if (agent.status === "terminated") return `${agent.name} is terminated.`;
   return `${agent.name} is paused${agent.pauseReason ? ` (${agent.pauseReason})` : ""}.`;
@@ -275,13 +277,6 @@ async function recordReview(
   return { review, status: reviewStatus(record, [review]) };
 }
 
-function announce(ctx: PluginContext, analysis: Pick<DecisionAnalysis, "id" | "companyId" | "issueId">, status: AnalysisStatus): void {
-  const channel = analysisStreamChannel(analysis.issueId);
-  const event: AnalysisStreamEvent = { type: "analysis", analysisId: analysis.id, status };
-  ctx.streams.open(channel, analysis.companyId);
-  ctx.streams.emit(channel, event);
-}
-
 async function failAnalysis(
   ctx: PluginContext,
   store: AnalysisStore,
@@ -291,7 +286,6 @@ async function failAnalysis(
 ): Promise<void> {
   await withScopeRetry(() => store.finish(analysis.id, { status: "failed", runId, error, finishedAt: new Date().toISOString() }));
   ctx.logger.warn("arbitration analysis failed", { analysisId: analysis.id, issueId: analysis.issueId, runId, error });
-  announce(ctx, analysis, "failed");
 }
 
 async function settleAnalysis(ctx: PluginContext, store: AnalysisStore, job: AnalysisJob, event: AgentSessionEvent): Promise<void> {
@@ -340,7 +334,6 @@ async function settleAnalysis(ctx: PluginContext, store: AnalysisStore, job: Ana
   await ctx.agents.sessions.close(job.sessionId, analysis.companyId).catch((error) => {
     ctx.logger.warn("arbitration analysis session did not close", { analysisId: analysis.id, error: errorText(error) });
   });
-  announce(ctx, analysis, "done");
 }
 
 function analysisEventHandler(ctx: PluginContext, store: AnalysisStore, job: AnalysisJob) {
@@ -424,8 +417,10 @@ async function startAnalysis(
   }
   const analysisCommentIds = new Set(previous.flatMap((analysis) => (analysis.commentId ? [analysis.commentId] : [])));
   const prompt = buildAnalysisMessage(record, entries, analysisCommentIds);
-  const agent = (await ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, companyId)).agent;
-  if (!agent) throw new Error("Paperclip didn't create the Arbitration Analyst for this company");
+  const reconciled = (await ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, companyId)).agent;
+  if (!reconciled) throw new Error("Paperclip didn't create the Arbitration Analyst for this company");
+  const agent = await waitForAnalystSetup(reconciled, async () => (await ctx.agents.managed.get(ANALYST_AGENT_KEY, companyId)).agent);
+  if (!agent) throw new Error("The Arbitration Analyst was removed while Paperclip set it up");
   const refusal = analystRefusal(agent);
   if (refusal) throw new Error(refusal);
   const analysis: DecisionAnalysis = {
@@ -449,7 +444,6 @@ async function startAnalysis(
   try {
     const { sessionId, runId } = await sendToAnalyst(ctx, stores.analyses, analysis, agent.name, prompt, reusableSession(previous[0], agent.id));
     await stores.analyses.attachRun(analysis.id, sessionId, runId);
-    announce(ctx, analysis, "running");
     return { analysisId: analysis.id, runId };
   } catch (error) {
     await failAnalysis(ctx, stores.analyses, analysis, `Paperclip didn't start the analyst's run: ${errorText(error)}`, null);

@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   MarkdownBlock,
   StatusBadge,
@@ -7,21 +7,22 @@ import {
   useHostNavigation,
   usePluginAction,
   usePluginData,
-  usePluginStream,
   type HostNavigationLinkProps,
   type PluginPageProps,
   type PluginSidebarProps,
 } from "@paperclipai/plugin-sdk/ui";
 import type { AnalysisBadge, AnalysisView } from "../analysis.js";
-import { ACTION_KEYS, DATA_KEYS, PAGE_ROUTE, analysisStreamChannel } from "../constants.js";
+import { ACTION_KEYS, DATA_KEYS, PAGE_ROUTE } from "../constants.js";
 import type { ExchangeEntry } from "../records.js";
 import type { DecisionReview, ReviewVerdict } from "../reviews.js";
-import type { AnalysisStreamEvent, ExchangeView, RecordsView, ReviewedRecord } from "../views.js";
+import type { ExchangeView, RecordsView, ReviewedRecord } from "../views.js";
 import {
+  ANALYSIS_REFRESH_MS,
   KIND_LABELS,
   analysisBadgeLabel,
   analysisFailureText,
   detailPath,
+  failureText,
   formatTime,
   listPath,
   matchesReviewFilter,
@@ -208,7 +209,7 @@ function ReviewPanel({ record, reviews, onSaved }: { record: ReviewedRecord; rev
       setNote("");
       onSaved();
     } catch (cause) {
-      setFailure(cause instanceof Error ? cause.message : String(cause));
+      setFailure(failureText(cause));
     } finally {
       setSaving(false);
     }
@@ -279,7 +280,7 @@ function AnalyzeControl({
     try {
       await analyze({ issueId, confirmOpen });
     } catch (cause) {
-      setFailure(cause instanceof Error ? cause.message : String(cause));
+      setFailure(failureText(cause));
     } finally {
       setStarting(false);
       onChange();
@@ -317,11 +318,14 @@ function AnalyzeControl({
   );
 }
 
-function AnalysisUpdates({ issueId, companyId, onEvent }: { issueId: string; companyId: string | null; onEvent: () => void }) {
-  const { lastEvent } = usePluginStream<AnalysisStreamEvent>(analysisStreamChannel(issueId), companyId ? { companyId } : undefined);
+/** Reloads the record while one analysis of it runs; it stops when that analysis ends, fails or is interrupted. */
+function RefreshWhileRunning({ analysisId, onTick }: { analysisId: string; onTick: () => void }) {
+  const tick = useRef(onTick);
+  tick.current = onTick;
   useEffect(() => {
-    if (lastEvent) onEvent();
-  }, [lastEvent]);
+    const timer = setInterval(() => tick.current(), ANALYSIS_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [analysisId]);
   return null;
 }
 
@@ -356,7 +360,6 @@ function AnalysisPanel({ analysis, entries, linkProps }: { analysis: AnalysisVie
 
 function ExchangeDetail({ route }: { route: Route }) {
   const navigation = useHostNavigation();
-  const host = useHostContext();
   const params: Record<string, unknown> = { issueId: route.issueId };
   if (route.comment) params.comment = route.comment;
   const { data, loading, error, refresh } = usePluginData<ExchangeView>(DATA_KEYS.exchange, params);
@@ -400,7 +403,7 @@ function ExchangeDetail({ route }: { route: Route }) {
           )}
         </div>
       ) : null}
-      {record && analysis ? <AnalysisUpdates issueId={record.issueId} companyId={host.companyId ?? null} onEvent={() => refresh()} /> : null}
+      {analysis?.running ? <RefreshWhileRunning analysisId={analysis.running.id} onTick={() => refresh()} /> : null}
       {analysis ? <AnalysisPanel analysis={analysis} entries={data?.entries ?? []} linkProps={(path) => navigation.linkProps(path)} /> : null}
       {record ? <ReviewPanel record={record} reviews={data?.reviews ?? []} onSaved={() => refresh()} /> : null}
       {data ? (
