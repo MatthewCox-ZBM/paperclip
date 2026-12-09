@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
-import manifest, { DATA_KEYS } from "../src/manifest.js";
+import manifest, { ACTION_KEYS, DATA_KEYS } from "../src/manifest.js";
 import plugin, { ISSUE_PAGE_SIZE, parseProjectFilter } from "../src/worker.js";
-import type { ExchangeView, RecordsView } from "../src/views.js";
+import { REVIEW_ACTIVITY_ACTION } from "../src/reviews.js";
+import type { ExchangeView, RecordsView, ReviewResult } from "../src/views.js";
+import { memoryDb, type MemoryDb } from "./memory-db.js";
 import {
   ARBITER,
   COMPANY,
@@ -21,9 +23,15 @@ import {
 } from "./fixtures.js";
 
 let harness: TestHarness;
+let db: MemoryDb;
+
+const asUser = { actor: { type: "user" as const, userId: "local-board" }, companyId: COMPANY };
 
 beforeEach(async () => {
   harness = createTestHarness({ manifest });
+  db = memoryDb(harness.ctx.db.namespace);
+  harness.ctx.db.query = db.query;
+  harness.ctx.db.execute = db.execute;
   harness.seed({
     issues: [decisionIssue, auditIssue, agreementIssue, plainIssue],
     issueComments: [...decisionComments, ...agreementComments],
@@ -105,5 +113,57 @@ describe("parseProjectFilter", () => {
     expect(parseProjectFilter("all")).toEqual({ kind: "all" });
     expect(parseProjectFilter("none")).toEqual({ kind: "none" });
     expect(parseProjectFilter(PROJECT)).toEqual({ kind: "project", projectId: PROJECT });
+  });
+});
+
+describe("reviews", () => {
+  it("lists every record as not reviewed before any review", async () => {
+    const view = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY });
+    expect(view.rows.every((row) => row.review.state === "unreviewed")).toBe(true);
+  });
+
+  it("records a board user's review with the record as it stood, logs it, and shows it in both views", async () => {
+    const result = await harness.performAction<ReviewResult>(ACTION_KEYS.review, { issueId: "d1", verdict: "approved", note: "Matches the ticket" }, asUser);
+    expect(result.status.state).toBe("approved");
+    expect(result.review).toMatchObject({
+      issueId: "d1", commentPrefix: null, recordKind: "decision", recordState: "decided", recordProposal: 2, recordOption: "A",
+      verdict: "approved", note: "Matches the ticket", reviewerUserId: "local-board",
+    });
+    expect(harness.activity).toEqual([
+      expect.objectContaining({ message: REVIEW_ACTIVITY_ACTION, entityType: "issue", entityId: "d1", metadata: expect.objectContaining({ verdict: "approved", reviewId: result.review.id }) }),
+    ]);
+    const records = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY });
+    expect(records.rows.find((row) => row.id === "d1")?.review.state).toBe("approved");
+    expect(records.rows.filter((row) => row.review.state === "unreviewed")).toHaveLength(4);
+    const exchange = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: "d1" });
+    expect(exchange.record.review.state).toBe("approved");
+    expect(exchange.reviews.map((entry) => entry.note)).toEqual(["Matches the ticket"]);
+  });
+
+  it("reviews one agreement of an item issue by its comment", async () => {
+    await harness.performAction(ACTION_KEYS.review, { issueId: "i1", comment: "aaaaaaaa", verdict: "flagged" }, asUser);
+    const records = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY });
+    expect(records.rows.filter((row) => row.issueId === "i1").map((row) => [row.commentPrefix, row.review.state])).toEqual([
+      ["bbbbbbbb", "unreviewed"],
+      ["aaaaaaaa", "flagged"],
+      ["cccccccc", "unreviewed"],
+    ]);
+  });
+
+  it("shows a review as changed once the record moves on", async () => {
+    await harness.performAction(ACTION_KEYS.review, { issueId: "d1", verdict: "approved" }, asUser);
+    harness.seed({ issues: [{ ...decisionIssue, kvLabels: { ...decisionIssue.kvLabels, "arbitration.state": "overruled" } }] });
+    const exchange = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: "d1" });
+    expect(exchange.record.review.state).toBe("changed");
+    expect(exchange.reviews).toHaveLength(1);
+  });
+
+  it("refuses an agent or the system, an unknown verdict and an issue with no record, writing nothing", async () => {
+    await expect(harness.performAction(ACTION_KEYS.review, { issueId: "d1", verdict: "approved" }, { actor: { type: "agent", agentId: ARBITER }, companyId: COMPANY })).rejects.toThrow("Only a board user");
+    await expect(harness.performAction(ACTION_KEYS.review, { issueId: "d1", verdict: "approved" }, { companyId: COMPANY })).rejects.toThrow("Only a board user");
+    await expect(harness.performAction(ACTION_KEYS.review, { issueId: "d1", verdict: "maybe" }, asUser)).rejects.toThrow("verdict must be one of");
+    await expect(harness.performAction(ACTION_KEYS.review, { issueId: "p1", verdict: "approved" }, asUser)).rejects.toThrow("No Arbitration record");
+    expect(db.rows).toHaveLength(0);
+    expect(harness.activity).toHaveLength(0);
   });
 });

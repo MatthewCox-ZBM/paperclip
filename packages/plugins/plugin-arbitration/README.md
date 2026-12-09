@@ -73,8 +73,33 @@ author, its time, a link to the run that wrote it and its step badge when the co
 agreement opens on the item issue's thread with the agreement comment highlighted. Links lead to the holder issue and
 the subject item's issue.
 
-The plugin only reads. It needs `issues.read`, `issue.comments.read`, `projects.read` and `agents.read`, plus
-`ui.page.register` and `ui.sidebar.register` for the page and its sidebar link.
+## Reviews
+
+On a record's page, **Your review** records a person's verdict on it: **Approve** or **Flag as incorrect**, with an
+optional note (at most 4,000 characters). Each review is kept with the record as it stood when it was reviewed: its
+state, its proposal number and its chosen option. The list's **Review** column and filter show each record's status:
+
+- **Not reviewed**: no review yet;
+- **Approved** or **Flagged**: the newest review's verdict, while the record is as that review saw it;
+- **Changed since review**: the record moved on after its newest review (a new proposal, an answer, an overrule), so
+  it needs a fresh review.
+
+Reviews are append-only and the record's page lists them all, newest first, with the reviewer, the time, the state the
+review saw and the note. Only a board user can review: the plugin refuses an agent or the system.
+
+A review is stored only in the plugin's own table, `decision_reviews` in the plugin's database namespace, and logged
+to the company's activity log as `arbitration.decision_reviewed` on the record's issue. Nothing on the issue changes
+and no agent is woken. A record's reviews go when its issue is deleted.
+
+## Capabilities
+
+The plugin reads issues and writes nothing to them. It needs:
+
+- `issues.read`, `issue.comments.read`, `projects.read`, `agents.read`: the records and their exchanges;
+- `database.namespace.migrate`, `database.namespace.read`, `database.namespace.write`: the reviews table
+  (`migrations/`), which may read the core `issues` table for its foreign key;
+- `activity.log.write`: one activity entry per review;
+- `ui.page.register`, `ui.sidebar.register`: the page and its sidebar link.
 
 Each page load lists the company's issues (500 per call) and reads the comments of agreement holders, so the page
 always shows the current labels. Use **Refresh** to load them again.
@@ -87,7 +112,8 @@ paperclipai plugin install --local packages/plugins/plugin-arbitration
 ```
 
 The build bundles the worker, the manifest and the UI into `dist/`, so a path install runs under a packaged server
-without the workspace links.
+without the workspace links. The host applies `migrations/*.sql` when the plugin is installed and before each worker
+start; each file runs once.
 
 ## Test
 
