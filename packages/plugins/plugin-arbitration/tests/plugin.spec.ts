@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "@paperclipai/plugin-sdk";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
-import { ACTION_KEYS, ANALYST_AGENT_KEY, DATA_KEYS } from "../src/constants.js";
+import { ACTION_KEYS, ANALYST_AGENT_KEY, DATA_KEYS, analysisStreamChannel } from "../src/constants.js";
 import manifest from "../src/manifest.js";
 import plugin, { ISSUE_PAGE_SIZE, analysisEnabled, analysisTaskKey, parseProjectFilter } from "../src/worker.js";
 import { ANALYSIS_ACTIVITY_ACTION, INTERRUPTED_BY_RESTART } from "../src/analysis.js";
@@ -401,6 +401,22 @@ describe("analysis", () => {
     await moveAnalyst({ adapterType: "claude_local", adapterConfig: { engine: "cli", command: "/opt/claude/bin/claude", model: "claude-opus-5-5" } });
     const result = await analyze();
     expect(db.analyses).toEqual([expect.objectContaining({ id: result.analysisId, status: "running" })]);
+  });
+
+  it("streams each analysis's start and end to its company's channel", async () => {
+    const open = vi.spyOn(harness.ctx.streams, "open");
+    const emit = vi.spyOn(harness.ctx.streams, "emit");
+    const channel = analysisStreamChannel(COMPANY);
+    const done = await analyze();
+    expect(open).toHaveBeenLastCalledWith(channel, COMPANY);
+    expect(emit).toHaveBeenLastCalledWith(channel, { issueId: decisionId, analysisId: done.analysisId, status: "running" });
+    finish({ runId: done.runId, eventType: "done", message: SYNOPSIS });
+    await settledAs(done.analysisId, "done");
+    await vi.waitFor(() => expect(emit).toHaveBeenLastCalledWith(channel, { issueId: decisionId, analysisId: done.analysisId, status: "done" }));
+    const failed = await analyze();
+    finish({ runId: failed.runId, eventType: "error", message: "Run failed" });
+    await settledAs(failed.analysisId, "failed");
+    await vi.waitFor(() => expect(emit).toHaveBeenLastCalledWith(channel, { issueId: decisionId, analysisId: failed.analysisId, status: "failed" }));
   });
 
   it("marks every running analysis interrupted when the worker starts again", async () => {

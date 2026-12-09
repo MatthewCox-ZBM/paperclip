@@ -121,7 +121,9 @@ analysis (a new proposal, an answer, an overrule), so it can be run again.
    up to eight seconds for that to finish. The plugin then opens an agent session with the analyst and sends one
    message: the decision's labels and an index of its exchange, one line per entry with the comment id and the step
    the plugin read from its labels. The analyst reads the full text itself through Paperclip's API. The click returns
-   once the run starts, and the page reloads the record every ten seconds until the analysis ends.
+   once the run starts. The worker streams each analysis's start and end on the channel `analyses.<company id>`, and
+   the record page reloads when one of its analyses changes. While the stream isn't connected, the page reloads the
+   record every ten seconds until the analysis ends.
 3. When the run ends, the plugin checks the reply has the three headings, removes any agent mention links, and posts
    it with the analyst as the author. A comment a plugin posts as its own agent wakes no agent: not the issue's
    assignee, not a mentioned agent. The analyst's run itself has no issue, so it locks and comments on nothing.
@@ -157,7 +159,7 @@ the adapter runs the `claude` on the Paperclip server's `PATH`; a board user may
 | No reply, or a reply without the three headings | Paperclip sends no reply text when the run's last message opens with a narration phrase | Marks the analysis failed and posts nothing. |
 | A call outside a click | The run's reply arrives outside any click, so posting is allowed only for a company with saved plugin settings | The page and the action refuse until the settings are saved once. |
 | A new agent's setup | Paperclip creates an agent paused, in lifecycle state `preparing` or `verifying`, then readies it | The click waits up to eight seconds; after that the page and the action say the analyst is still being set up. |
-| Plugin streams | This server builds no plugin stream bus, so `GET /api/plugins/:pluginId/bridge/stream/:channel` answers 501 | The page reloads the record every ten seconds while an analysis of it runs, and stops when it ends. |
+| Plugin streams | A server older than this fork's stream bus wiring builds no stream bus, so `GET /api/plugins/:pluginId/bridge/stream/:channel` answers 501; a worker restart closes the stream | The page reloads the record every ten seconds while an analysis of it runs and the stream isn't connected, and stops when it ends. |
 
 The analysis is kept in the plugin's table `decision_analyses` (the record as analysed, status `running`, `done`,
 `failed` or `interrupted`, the agent, session, run and comment, the error, who asked and when). It goes when its issue

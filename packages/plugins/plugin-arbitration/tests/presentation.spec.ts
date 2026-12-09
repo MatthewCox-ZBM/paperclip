@@ -5,10 +5,12 @@ import {
   listPath,
   matchesReviewFilter,
   outcome,
+  pollWhileRunning,
   readRoute,
   reviewBadge,
   snapshotLabel,
   stepLabel,
+  streamEventConcernsRecord,
 } from "../src/ui/presentation.js";
 import { exchangeEntries, holderRecords, type RecordRow } from "../src/records.js";
 import { agreementComments, agreementIssue, auditIssue, decisionComments, decisionIssue, issue } from "./fixtures.js";
@@ -90,5 +92,21 @@ describe("action failures", () => {
     expect(failureText("timed out")).toBe("timed out");
     expect(failureText({ code: "WORKER_ERROR" })).toBe("The action failed without a message");
     expect(failureText(undefined)).toBe("The action failed without a message");
+  });
+});
+
+describe("live updates of the record page", () => {
+  it("reloads on its own timer only while an analysis runs and the worker's stream isn't connected", () => {
+    expect(pollWhileRunning(true, false)).toBe(true);
+    expect(pollWhileRunning(true, true)).toBe(false);
+    expect(pollWhileRunning(false, false)).toBe(false);
+  });
+
+  it("reloads for a stream event about the record it shows, and no other", () => {
+    const event = { issueId: "d", analysisId: "an-1", status: "done" as const };
+    expect(streamEventConcernsRecord(event, "d")).toBe(true);
+    expect(streamEventConcernsRecord(event, "other")).toBe(false);
+    expect(streamEventConcernsRecord(null, "d")).toBe(false);
+    expect(streamEventConcernsRecord(event, null)).toBe(false);
   });
 });
