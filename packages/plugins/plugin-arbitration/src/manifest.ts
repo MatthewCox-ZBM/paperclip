@@ -1,14 +1,5 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-
-export const PLUGIN_ID = "paperclip.arbitration";
-export const PAGE_ROUTE = "arbitration";
-export const DATA_KEYS = {
-  records: "records",
-  exchange: "exchange",
-} as const;
-export const ACTION_KEYS = {
-  review: "review",
-} as const;
+import { PAGE_ROUTE, PLUGIN_ID } from "./constants.js";
 
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,

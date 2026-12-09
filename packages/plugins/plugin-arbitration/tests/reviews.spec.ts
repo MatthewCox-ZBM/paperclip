@@ -81,7 +81,7 @@ describe("sqlReviewStore", () => {
     const store = sqlReviewStore(db);
     await store.add(review({ id: "r1" }));
     await store.add(review({ id: "r2", issueId: "i1", commentPrefix: "aaaaaaaa", recordKind: "agreement", recordState: null, recordProposal: null, recordOption: null, createdAt: "2026-12-08T23:00:00.000Z" }));
-    expect(db.rows.map((row) => row.comment_prefix)).toEqual(["", "aaaaaaaa"]);
+    expect(db.reviews.map((row) => row.comment_prefix)).toEqual(["", "aaaaaaaa"]);
     expect((await store.listForCompany("company-1")).map((entry) => entry.id)).toEqual(["r2", "r1"]);
     expect(await store.listForRecord("company-1", "d1", null)).toEqual([review({ id: "r1" })]);
     expect((await store.listForRecord("company-1", "i1", "aaaaaaaa"))[0]).toMatchObject({ commentPrefix: "aaaaaaaa", recordKind: "agreement" });

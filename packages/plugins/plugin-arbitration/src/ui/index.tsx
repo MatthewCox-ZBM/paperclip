@@ -11,7 +11,7 @@ import {
   type PluginPageProps,
   type PluginSidebarProps,
 } from "@paperclipai/plugin-sdk/ui";
-import { ACTION_KEYS, DATA_KEYS, PAGE_ROUTE } from "../manifest.js";
+import { ACTION_KEYS, DATA_KEYS, PAGE_ROUTE } from "../constants.js";
 import type { ExchangeEntry } from "../records.js";
 import type { DecisionReview, ReviewVerdict } from "../reviews.js";
 import type { ExchangeView, RecordsView, ReviewedRecord } from "../views.js";
@@ -24,7 +24,7 @@ import {
   outcome,
   readRoute,
   reviewBadge,
-  reviewedStateLabel,
+  snapshotLabel,
   stepLabel,
   type KindFilter,
   type ReviewFilter,
@@ -172,7 +172,7 @@ function ReviewHistory({ reviews }: { reviews: DecisionReview[] }) {
             <StatusBadge label={review.verdict === "approved" ? "Approved" : "Flagged"} status={review.verdict === "approved" ? "ok" : "error"} />
             <span className="font-medium text-foreground">{review.reviewerUserId}</span>
             <span>{formatTime(review.createdAt)}</span>
-            <span>Reviewed at: {reviewedStateLabel(review)}</span>
+            <span>Reviewed at: {snapshotLabel(review)}</span>
           </div>
           {review.note ? <div className="mt-1 whitespace-pre-wrap">{review.note}</div> : null}
         </li>

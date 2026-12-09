@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
-import manifest, { ACTION_KEYS, DATA_KEYS } from "../src/manifest.js";
+import { ACTION_KEYS, DATA_KEYS } from "../src/constants.js";
+import manifest from "../src/manifest.js";
 import plugin, { ISSUE_PAGE_SIZE, parseProjectFilter } from "../src/worker.js";
 import { REVIEW_ACTIVITY_ACTION } from "../src/reviews.js";
 import type { ExchangeView, RecordsView, ReviewResult } from "../src/views.js";
@@ -163,7 +164,7 @@ describe("reviews", () => {
     await expect(harness.performAction(ACTION_KEYS.review, { issueId: "d1", verdict: "approved" }, { companyId: COMPANY })).rejects.toThrow("Only a board user");
     await expect(harness.performAction(ACTION_KEYS.review, { issueId: "d1", verdict: "maybe" }, asUser)).rejects.toThrow("verdict must be one of");
     await expect(harness.performAction(ACTION_KEYS.review, { issueId: "p1", verdict: "approved" }, asUser)).rejects.toThrow("No Arbitration record");
-    expect(db.rows).toHaveLength(0);
+    expect(db.reviews).toHaveLength(0);
     expect(harness.activity).toHaveLength(0);
   });
 });

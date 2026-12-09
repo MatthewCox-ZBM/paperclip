@@ -3,7 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { pluginManifestV1Schema } from "@paperclipai/shared";
 import { PLUGIN_RESERVED_COMPANY_ROUTE_SEGMENTS } from "@paperclipai/shared/constants";
-import manifest, { PAGE_ROUTE } from "../src/manifest.js";
+import { PAGE_ROUTE } from "../src/constants.js";
+import manifest from "../src/manifest.js";
 
 describe("manifest", () => {
   it("passes the host's manifest validation", () => {

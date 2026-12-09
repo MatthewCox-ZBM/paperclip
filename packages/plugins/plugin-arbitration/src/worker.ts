@@ -7,13 +7,14 @@ import {
   type PluginPerformActionContext,
 } from "@paperclipai/plugin-sdk";
 import { AGREEMENT_ID_LENGTH } from "./contract.js";
-import { ACTION_KEYS, DATA_KEYS } from "./manifest.js";
+import { ACTION_KEYS, DATA_KEYS } from "./constants.js";
 import {
   agentSummaries,
   exchangeEntries,
   holderRecords,
   matchesProject,
   recordKind,
+  recordSnapshot,
   sortRows,
   type ProjectFilter,
   type RecordRow,
@@ -156,9 +157,7 @@ async function recordReview(
     issueId: record.issueId,
     commentPrefix: record.commentPrefix,
     recordKind: record.kind,
-    recordState: record.state,
-    recordProposal: record.proposal,
-    recordOption: record.option,
+    ...recordSnapshot(record),
     verdict: input.verdict,
     note: input.note,
     reviewerUserId: context.actor.userId,
