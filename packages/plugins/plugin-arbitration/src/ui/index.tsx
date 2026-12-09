@@ -22,6 +22,7 @@ import {
   analysisBadgeLabel,
   analysisFailureText,
   detailPath,
+  failureText,
   formatTime,
   listPath,
   matchesReviewFilter,
@@ -208,7 +209,7 @@ function ReviewPanel({ record, reviews, onSaved }: { record: ReviewedRecord; rev
       setNote("");
       onSaved();
     } catch (cause) {
-      setFailure(cause instanceof Error ? cause.message : String(cause));
+      setFailure(failureText(cause));
     } finally {
       setSaving(false);
     }
@@ -279,7 +280,7 @@ function AnalyzeControl({
     try {
       await analyze({ issueId, confirmOpen });
     } catch (cause) {
-      setFailure(cause instanceof Error ? cause.message : String(cause));
+      setFailure(failureText(cause));
     } finally {
       setStarting(false);
       onChange();

@@ -143,6 +143,18 @@ export function analysisBadgeLabel(badge: AnalysisBadge): { label: string; statu
   return badge === "current" ? { label: "Analysis", status: "info" } : { label: "Analysis (superseded)", status: "pending" };
 }
 
+/**
+ * The text of a failed plugin action. The host's bridge rejects with a plain
+ * `PluginBridgeError` object (`{ code, message, details? }`), not an `Error`.
+ */
+export function failureText(cause: unknown): string {
+  if (cause instanceof Error) return cause.message;
+  if (typeof cause === "object" && cause !== null && "message" in cause && typeof cause.message === "string") {
+    return cause.message;
+  }
+  return typeof cause === "string" ? cause : "The action failed without a message";
+}
+
 export function analysisFailureText(analysis: Pick<DecisionAnalysis, "status" | "error">): string {
   const what = analysis.status === "interrupted" ? "was interrupted" : "failed";
   return `The last analysis ${what}: ${analysis.error ?? "no reason recorded"}`;
