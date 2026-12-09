@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PLUGIN_CAPABILITIES } from "../constants.js";
 import { resolveDeclaredSandboxCapabilities } from "../environment-support.js";
-import { pluginApiRouteDeclarationSchema, pluginManagedRoutineDeclarationSchema, pluginManifestV1Schema, pluginUiSlotDeclarationSchema } from "./plugin.js";
+import { pluginApiRouteDeclarationSchema, pluginManagedAgentDeclarationSchema, pluginManagedRoutineDeclarationSchema, pluginManifestV1Schema, pluginUiSlotDeclarationSchema } from "./plugin.js";
 
 function buildSandboxProviderManifest(driver: Record<string, unknown>) {
   return {
@@ -196,6 +196,28 @@ describe("plugin manifest validators", () => {
     expect(parsed.success).toBe(false);
     if (parsed.success) return;
     expect(parsed.error.issues.some((issue) => issue.message.includes("provider key"))).toBe(true);
+  });
+});
+
+describe("plugin managed agent validators", () => {
+  const declaration = { agentKey: "analyst", displayName: "Analyst", adapterType: "claude_local" };
+
+  it("accepts the legacy runner and each adapter engine, and leaves both optional", () => {
+    expect(pluginManagedAgentDeclarationSchema.parse(declaration).runner).toBeUndefined();
+    const parsed = pluginManagedAgentDeclarationSchema.parse({ ...declaration, runner: "legacy", adapterConfig: { engine: "cli", model: "claude-opus-5-5" } });
+    expect(parsed.runner).toBe("legacy");
+    expect(parsed.adapterConfig).toEqual({ engine: "cli", model: "claude-opus-5-5" });
+    expect(pluginManagedAgentDeclarationSchema.safeParse({ ...declaration, adapterConfig: { engine: "acp" } }).success).toBe(true);
+  });
+
+  it.each(["paperclip", "auto", "LEGACY", ""])("refuses runner %j", (runner) => {
+    expect(pluginManagedAgentDeclarationSchema.safeParse({ ...declaration, runner }).success).toBe(false);
+  });
+
+  it.each(["CLI", "process", "", 1, null])("refuses adapterConfig.engine %j", (engine) => {
+    const parsed = pluginManagedAgentDeclarationSchema.safeParse({ ...declaration, adapterConfig: { engine } });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues[0]?.path).toEqual(["adapterConfig", "engine"]);
   });
 });
 

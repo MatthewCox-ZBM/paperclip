@@ -1,9 +1,10 @@
 import type { StatusBadgeVariant } from "@paperclipai/plugin-sdk/ui";
-import type { AnalysisBadge, DecisionAnalysis } from "../analysis.js";
+import type { AnalysisBadge, AnalysisOrigin, DecisionAnalysis } from "../analysis.js";
 import { PAGE_ROUTE } from "../constants.js";
 import type { RecordKind } from "../contract.js";
 import type { ExchangeEntry, RecordRow, RecordSnapshot } from "../records.js";
 import type { ReviewState, ReviewStatus } from "../reviews.js";
+import type { AnalysisStreamEvent } from "../views.js";
 
 export const KIND_LABELS: Record<RecordKind, string> = { decision: "Decision", audit: "Release audit", agreement: "Agreement" };
 export const KIND_FILTERS = ["all", "decision", "audit", "agreement"] as const;
@@ -139,8 +140,22 @@ export function snapshotLabel(snapshot: RecordSnapshot): string {
   return parts.join(", ");
 }
 
-/** How often the record page reloads while an analysis of the record runs: Paperclip serves no plugin streams here. */
+/** How often the record page reloads while an analysis of the record runs and the worker's stream isn't connected. */
 export const ANALYSIS_REFRESH_MS = 10_000;
+
+/** The record page reloads on its own timer only while an analysis runs and no stream event can tell it the analysis ended. */
+export function pollWhileRunning(running: boolean, streamConnected: boolean): boolean {
+  return running && !streamConnected;
+}
+
+/** Whether a stream event from the worker is about the record the page shows. */
+export function streamEventConcernsRecord(event: AnalysisStreamEvent | null, issueId: string | null): boolean {
+  return event !== null && issueId !== null && event.issueId === issueId;
+}
+
+export function originLabel(origin: AnalysisOrigin): string {
+  return origin === "automatic" ? "Automatic" : "Requested by a board user";
+}
 
 export function analysisBadgeLabel(badge: AnalysisBadge): { label: string; status: StatusBadgeVariant } {
   return badge === "current" ? { label: "Analysis", status: "info" } : { label: "Analysis (superseded)", status: "pending" };
@@ -158,7 +173,8 @@ export function failureText(cause: unknown): string {
   return typeof cause === "string" ? cause : "The action failed without a message";
 }
 
-export function analysisFailureText(analysis: Pick<DecisionAnalysis, "status" | "error">): string {
+export function analysisFailureText(analysis: Pick<DecisionAnalysis, "status" | "error" | "origin">): string {
   const what = analysis.status === "interrupted" ? "was interrupted" : "failed";
-  return `The last analysis ${what}: ${analysis.error ?? "no reason recorded"}`;
+  const which = analysis.origin === "automatic" ? "last automatic analysis" : "last analysis";
+  return `The ${which} ${what}: ${analysis.error ?? "no reason recorded"}`;
 }

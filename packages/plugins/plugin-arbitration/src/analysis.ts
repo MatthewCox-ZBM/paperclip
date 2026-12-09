@@ -1,15 +1,37 @@
-import type { PluginDatabaseClient } from "@paperclipai/plugin-sdk";
+import type { Agent, PluginDatabaseClient } from "@paperclipai/plugin-sdk";
 import { oneOf, type DecisionState } from "./contract.js";
 import { iso, snapshotMatches, type ExchangeEntry, type RecordRow, type RecordSnapshot } from "./records.js";
 
 export const ANALYSIS_STATUSES = ["running", "done", "failed", "interrupted"] as const;
 export type AnalysisStatus = (typeof ANALYSIS_STATUSES)[number];
+/** Who started an analysis: a board user's click, or the plugin when the decision's state changed. */
+export const ANALYSIS_ORIGINS = ["click", "automatic"] as const;
+export type AnalysisOrigin = (typeof ANALYSIS_ORIGINS)[number];
 export const ANALYSIS_ACTIVITY_ACTION = "arbitration.decision_analyzed";
 export const ANALYSIS_MESSAGE_MAX_CHARS = 12_000;
 export const ANALYSIS_HISTORY_MAX_CHARS = 300_000;
 export const ANALYSIS_LISTEN_WINDOW_MS = 30 * 60 * 1000;
 export const ANALYSIS_STALE_AFTER_MS = ANALYSIS_LISTEN_WINDOW_MS + 2 * 60 * 1000;
-export const OPEN_DECISION_STATES: readonly DecisionState[] = ["proposed", "rejected", "reserved", "developer"];
+/**
+ * Who acts next on a decision still open, so whose next run on the issue
+ * reads an analysis posted in its thread (`decision_where` in the team's
+ * `handoff.py`). The Analyze dialog and the worker's refusal both name the
+ * reader from this table.
+ */
+export const NEXT_THREAD_READER = {
+  proposed: { reader: "Arbiter", step: "reviews the proposal" },
+  rejected: { reader: "coordinator", step: "revises the rejected proposal" },
+  reserved: { reader: "coordinator", step: "writes the developer's card" },
+  exhausted: { reader: "coordinator", step: "writes the developer's card" },
+  developer: { reader: "coordinator", step: "records the developer's answer" },
+} as const satisfies Partial<Record<DecisionState, { reader: string; step: string }>>;
+export type OpenDecisionState = keyof typeof NEXT_THREAD_READER;
+export type NextThreadReader = (typeof NEXT_THREAD_READER)[OpenDecisionState];
+export const OPEN_DECISION_STATES = Object.keys(NEXT_THREAD_READER) as readonly OpenDecisionState[];
+/** The states whose arrival starts an automatic analysis while Automatic Analysis is on. */
+export const AUTOMATIC_ANALYSIS_STATES: readonly DecisionState[] = ["decided", "answered", "overruled", "developer", "reserved", "exhausted"];
+/** Paperclip stores an agent on the Paperclip Runner with this adapter type. */
+export const PAPERCLIP_RUNNER_ADAPTER = "paperclip_runner";
 export const REPLY_HEADINGS = ["## 1. Problem encountered", "## 2. Rejected proposals", "## 3. Approved proposal"] as const;
 export const SCOPE_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 4000];
 /** Paperclip creates every agent paused in one of these lifecycle states, then readies it moments later. */
@@ -28,7 +50,8 @@ export interface DecisionAnalysis extends RecordSnapshot {
   runId: string | null;
   commentId: string | null;
   error: string | null;
-  requestedByUserId: string;
+  origin: AnalysisOrigin;
+  requestedByUserId: string | null;
   createdAt: string | null;
   finishedAt: string | null;
 }
@@ -38,7 +61,8 @@ export type AnalysisBadge = "current" | "superseded";
 export interface AnalysisAvailability {
   allowed: boolean;
   reason: string | null;
-  needsConfirmation: boolean;
+  /** The question the page asks before a click on a decision still open; null when it asks nothing. */
+  confirmation: string | null;
 }
 
 export interface AnalystSummary {
@@ -83,8 +107,26 @@ export interface AnalysisStore {
   interruptRunning(input: AnalysisInterrupt): Promise<number>;
 }
 
+export function nextThreadReader(state: string | null): NextThreadReader | null {
+  return Object.hasOwn(NEXT_THREAD_READER, state ?? "") ? NEXT_THREAD_READER[state as OpenDecisionState] : null;
+}
+
 export function needsConfirmation(state: string | null): boolean {
-  return (OPEN_DECISION_STATES as readonly string[]).includes(state ?? "");
+  return nextThreadReader(state) !== null;
+}
+
+/** The Analyze dialog's question on a decision still open; null on a finished one. */
+export function confirmationQuestion(state: string | null): string | null {
+  const next = nextThreadReader(state);
+  if (!next) return null;
+  return `This decision is still open. The ${next.reader}'s next run on this issue, which ${next.step}, will read the analysis in its thread. Analyze anyway?`;
+}
+
+/** The worker's refusal of an unconfirmed click on a decision still open; null on a finished one. */
+export function confirmationRefusal(state: string | null): string | null {
+  const next = nextThreadReader(state);
+  if (!next) return null;
+  return `This decision is still open: confirm that the ${next.reader}'s next run on this issue, which ${next.step}, may read the analysis`;
 }
 
 export function isStale(analysis: Pick<DecisionAnalysis, "status" | "createdAt">, now: Date): boolean {
@@ -233,15 +275,20 @@ export function snapshotText(snapshot: RecordSnapshot): string {
   }
 }
 
+export function originText(origin: AnalysisOrigin): string {
+  return origin === "automatic" ? "started automatically when the decision reached this state" : "requested by a board user";
+}
+
 export function analysisCommentBody(input: {
   snapshot: RecordSnapshot;
+  origin: AnalysisOrigin;
   agentName: string;
   runId: string;
   synopsis: string;
 }): string {
   const proposal = input.snapshot.recordProposal;
   const subject = proposal === null ? "the decision" : `proposal ${proposal} of ${proposal}`;
-  const header = `**Decision analysis** of ${subject} (${snapshotText(input.snapshot)}), requested by a board user. ${input.agentName}, run ${input.runId.slice(0, 8)}.`;
+  const header = `**Decision analysis** of ${subject} (${snapshotText(input.snapshot)}), ${originText(input.origin)}. ${input.agentName}, run ${input.runId.slice(0, 8)}.`;
   return `${header}\n\n${stripAgentMentions(input.synopsis)}`;
 }
 
@@ -277,7 +324,7 @@ export function analysisView(
     outOfDate: latest !== null && !snapshotMatches(latest, record),
     badges: analysisBadges(analyses),
     analyst,
-    availability: { allowed: reason === null, reason, needsConfirmation: needsConfirmation(record.state) },
+    availability: { allowed: reason === null, reason, confirmation: confirmationQuestion(record.state) },
   };
 }
 
@@ -307,6 +354,47 @@ export async function withScopeRetry<T>(
 
 export function analystInSetup(agent: { lifecycleState?: string | null }): boolean {
   return typeof agent.lifecycleState === "string" && ANALYST_SETUP_STATES.includes(agent.lifecycleState);
+}
+
+function boardCommand(agentId: string, payload: Record<string, unknown>): string {
+  return `paperclipai agent update ${agentId} --payload-json '${JSON.stringify(payload)}'`;
+}
+
+/**
+ * Why the analyst can't take an analysis on its current runner or engine, with
+ * the board commands that fix it, or null when it can. Every analysis run has
+ * no issue, which the Paperclip Runner refuses; a `claude_local` analyst on any
+ * engine but `cli` runs the Claude Code bundled with Paperclip instead of the
+ * one installed on the server.
+ */
+export function analystLaneRefusal(agent: Pick<Agent, "id" | "name" | "adapterType" | "adapterConfig">): string | null {
+  const engineFix = boardCommand(agent.id, { adapterConfig: { engine: "cli" } });
+  if (agent.adapterType === PAPERCLIP_RUNNER_ADAPTER) {
+    return `${agent.name} runs on the Paperclip Runner, which refuses a run with no issue, and an analysis run has none. A board user can move it to the legacy runner and the CLI engine with two commands: ${boardCommand(agent.id, { runner: "legacy" })}, then ${engineFix}.`;
+  }
+  if (agent.adapterType !== "claude_local") return null;
+  const engine = typeof agent.adapterConfig?.engine === "string" ? agent.adapterConfig.engine.trim().toLowerCase() : "";
+  if (engine === "cli") return null;
+  return `${agent.name} would run on Claude Code's ACP engine, which uses the Claude Code bundled with Paperclip instead of the one installed on the server, and the bundled one has been too old for the analyst's model. A board user can switch it to the CLI engine: ${engineFix}.`;
+}
+
+export type AutomaticAnalysisCheck = "not-a-listed-state" | "running" | "already-analyzed" | "due";
+
+/**
+ * Whether the decision's current state calls for an automatic analysis: its
+ * state is one of AUTOMATIC_ANALYSIS_STATES, no analysis of it runs, and the
+ * newest analysis (of any origin and outcome) was not of this same state,
+ * proposal and option. Pass the analyses with stale running ones already
+ * resolved (`effectiveAnalysis`).
+ */
+export function automaticAnalysisCheck(
+  record: Pick<RecordRow, "state" | "proposal" | "option">,
+  newestFirst: readonly DecisionAnalysis[],
+): AutomaticAnalysisCheck {
+  if (!(AUTOMATIC_ANALYSIS_STATES as readonly string[]).includes(record.state ?? "")) return "not-a-listed-state";
+  if (newestFirst.some((analysis) => analysis.status === "running")) return "running";
+  const newest = newestFirst[0];
+  return newest && snapshotMatches(newest, record) ? "already-analyzed" : "due";
 }
 
 /**
@@ -342,12 +430,13 @@ interface AnalysisDbRow {
   run_id: string | null;
   comment_id: string | null;
   error: string | null;
-  requested_by_user_id: string;
+  origin: string;
+  requested_by_user_id: string | null;
   created_at: string | Date | null;
   finished_at: string | Date | null;
 }
 
-const ANALYSIS_COLUMNS = "id, company_id, issue_id, record_state, record_proposal, record_option, status, agent_id, session_id, run_id, comment_id, error, requested_by_user_id, created_at, finished_at";
+const ANALYSIS_COLUMNS = "id, company_id, issue_id, record_state, record_proposal, record_option, status, agent_id, session_id, run_id, comment_id, error, origin, requested_by_user_id, created_at, finished_at";
 
 function fromDbRow(row: AnalysisDbRow): DecisionAnalysis {
   return {
@@ -363,6 +452,7 @@ function fromDbRow(row: AnalysisDbRow): DecisionAnalysis {
     runId: row.run_id,
     commentId: row.comment_id,
     error: row.error,
+    origin: oneOf(ANALYSIS_ORIGINS, row.origin) ?? "click",
     requestedByUserId: row.requested_by_user_id,
     createdAt: iso(row.created_at),
     finishedAt: iso(row.finished_at),
@@ -381,7 +471,7 @@ export function sqlAnalysisStore(db: PluginDatabaseClient): AnalysisStore {
     },
     async startRunning(analysis) {
       const result = await db.execute(
-        `INSERT INTO ${table} (${ANALYSIS_COLUMNS}) SELECT $1::uuid, $2::uuid, $3::uuid, $4::text, $5::integer, $6::text, 'running', $7::uuid, NULL, NULL, NULL, NULL, $8::text, $9::timestamptz, NULL WHERE NOT EXISTS (SELECT 1 FROM ${table} WHERE issue_id = $3::uuid AND status = 'running')`,
+        `INSERT INTO ${table} (${ANALYSIS_COLUMNS}) SELECT $1::uuid, $2::uuid, $3::uuid, $4::text, $5::integer, $6::text, 'running', $7::uuid, NULL, NULL, NULL, NULL, $8::text, $9::text, $10::timestamptz, NULL WHERE NOT EXISTS (SELECT 1 FROM ${table} WHERE issue_id = $3::uuid AND status = 'running')`,
         [
           analysis.id,
           analysis.companyId,
@@ -390,6 +480,7 @@ export function sqlAnalysisStore(db: PluginDatabaseClient): AnalysisStore {
           analysis.recordProposal,
           analysis.recordOption,
           analysis.agentId,
+          analysis.origin,
           analysis.requestedByUserId,
           analysis.createdAt,
         ],

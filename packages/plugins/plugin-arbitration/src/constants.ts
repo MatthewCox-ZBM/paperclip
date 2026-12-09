@@ -11,4 +11,13 @@ export const ACTION_KEYS = {
 export const ANALYST_AGENT_KEY = "analyst";
 export const CONFIG_KEYS = {
   analysisEnabled: "analysisEnabled",
+  automaticAnalysis: "automaticAnalysis",
 } as const;
+export const STREAM_CHANNELS = {
+  analyses: "analyses",
+} as const;
+
+/** The stream channel that carries one company's analysis status changes to its record pages. */
+export function analysisStreamChannel(companyId: string): string {
+  return `${STREAM_CHANNELS.analyses}.${companyId}`;
+}

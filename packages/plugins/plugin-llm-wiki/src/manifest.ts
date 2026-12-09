@@ -160,6 +160,7 @@ const manifest: PaperclipPluginManifestV1 = {
       adapterType: "claude_local",
       adapterPreference: ["claude_local", "codex_local", "gemini_local", "opencode_local", "cursor", "pi_local"],
       adapterConfig: {
+        engine: "cli",
         dangerouslySkipPermissions: false,
         dangerouslyBypassApprovalsAndSandbox: false,
         sandbox: true,
@@ -167,6 +168,7 @@ const manifest: PaperclipPluginManifestV1 = {
           desiredSkills: WIKI_MANAGED_SKILL_CANONICAL_KEYS
         }
       },
+      runner: "legacy",
       permissions: {
         pluginTools: [PLUGIN_ID]
       },

@@ -5,6 +5,7 @@ import type {
   PluginUiSlotType,
   PluginUiSlotEntityType,
   PluginStateScopeKind,
+  PluginManagedAgentRunner,
   PluginLauncherPlacementZone,
   PluginLauncherAction,
   PluginLauncherBounds,
@@ -308,8 +309,18 @@ export interface PluginManagedAgentDeclaration {
    * falling back to `adapterType`.
    */
   adapterPreference?: Array<AgentAdapterType | string>;
-  /** Suggested adapter configuration. */
+  /**
+   * Suggested adapter configuration. When it sets `engine`, the value must be
+   * one of `PLUGIN_MANAGED_AGENT_ENGINES`.
+   */
   adapterConfig?: Record<string, unknown>;
+  /**
+   * Runner the host uses when it creates or resets the agent. `"legacy"` keeps
+   * a local harness off the Paperclip Runner, which refuses runs with no
+   * issue, such as plugin session runs. Omitted: the instance's automatic
+   * selection.
+   */
+  runner?: PluginManagedAgentRunner;
   /** Suggested Paperclip runtime configuration. */
   runtimeConfig?: Record<string, unknown>;
   /** Suggested permissions object. Normalized by the host on create/reset. */

@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  analysisFailureText,
   detailPath,
   failureText,
   listPath,
   matchesReviewFilter,
+  originLabel,
   outcome,
+  pollWhileRunning,
   readRoute,
   reviewBadge,
   snapshotLabel,
   stepLabel,
+  streamEventConcernsRecord,
 } from "../src/ui/presentation.js";
 import { exchangeEntries, holderRecords, type RecordRow } from "../src/records.js";
 import { agreementComments, agreementIssue, auditIssue, decisionComments, decisionIssue, issue } from "./fixtures.js";
@@ -90,5 +94,30 @@ describe("action failures", () => {
     expect(failureText("timed out")).toBe("timed out");
     expect(failureText({ code: "WORKER_ERROR" })).toBe("The action failed without a message");
     expect(failureText(undefined)).toBe("The action failed without a message");
+  });
+});
+
+describe("live updates of the record page", () => {
+  it("reloads on its own timer only while an analysis runs and the worker's stream isn't connected", () => {
+    expect(pollWhileRunning(true, false)).toBe(true);
+    expect(pollWhileRunning(true, true)).toBe(false);
+    expect(pollWhileRunning(false, false)).toBe(false);
+  });
+
+  it("reloads for a stream event about the record it shows, and no other", () => {
+    const event = { issueId: "d", analysisId: "an-1", status: "done" as const, origin: "click" as const };
+    expect(streamEventConcernsRecord(event, "d")).toBe(true);
+    expect(streamEventConcernsRecord(event, "other")).toBe(false);
+    expect(streamEventConcernsRecord(null, "d")).toBe(false);
+    expect(streamEventConcernsRecord(event, null)).toBe(false);
+  });
+});
+
+describe("which analyses were automatic", () => {
+  it("labels an analysis by who started it, and says so when an automatic one fails", () => {
+    expect(originLabel("automatic")).toBe("Automatic");
+    expect(originLabel("click")).toBe("Requested by a board user");
+    expect(analysisFailureText({ status: "failed", error: "refused", origin: "automatic" })).toBe("The last automatic analysis failed: refused");
+    expect(analysisFailureText({ status: "interrupted", error: null, origin: "click" })).toBe("The last analysis was interrupted: no reason recorded");
   });
 });

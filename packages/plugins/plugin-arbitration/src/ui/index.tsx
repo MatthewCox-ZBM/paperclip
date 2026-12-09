@@ -7,15 +7,16 @@ import {
   useHostNavigation,
   usePluginAction,
   usePluginData,
+  usePluginStream,
   type HostNavigationLinkProps,
   type PluginPageProps,
   type PluginSidebarProps,
 } from "@paperclipai/plugin-sdk/ui";
 import type { AnalysisBadge, AnalysisView } from "../analysis.js";
-import { ACTION_KEYS, DATA_KEYS, PAGE_ROUTE } from "../constants.js";
+import { ACTION_KEYS, DATA_KEYS, PAGE_ROUTE, analysisStreamChannel } from "../constants.js";
 import type { ExchangeEntry } from "../records.js";
 import type { DecisionReview, ReviewVerdict } from "../reviews.js";
-import type { ExchangeView, RecordsView, ReviewedRecord } from "../views.js";
+import type { AnalysisStreamEvent, ExchangeView, RecordsView, ReviewedRecord } from "../views.js";
 import {
   ANALYSIS_REFRESH_MS,
   KIND_LABELS,
@@ -26,11 +27,14 @@ import {
   formatTime,
   listPath,
   matchesReviewFilter,
+  originLabel,
   outcome,
+  pollWhileRunning,
   readRoute,
   reviewBadge,
   snapshotLabel,
   stepLabel,
+  streamEventConcernsRecord,
   type KindFilter,
   type ReviewFilter,
   type Route,
@@ -272,7 +276,7 @@ function AnalyzeControl({
   const [confirming, setConfirming] = useState(false);
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const { allowed, reason, needsConfirmation } = analysis.availability;
+  const { allowed, reason, confirmation } = analysis.availability;
   async function start(confirmOpen: boolean) {
     setConfirming(false);
     setStarting(true);
@@ -294,15 +298,15 @@ function AnalyzeControl({
           type="button"
           className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50"
           disabled={!allowed || starting}
-          onClick={() => (needsConfirmation ? setConfirming(true) : void start(false))}
+          onClick={() => (confirmation ? setConfirming(true) : void start(false))}
         >
           {starting ? "Starting…" : "Analyze"}
         </button>
         {reason ? <span className="text-xs text-muted-foreground">{reason}</span> : null}
       </div>
-      {confirming ? (
+      {confirming && confirmation ? (
         <div role="alertdialog" aria-label="Analyze an open decision" className="space-y-2 rounded-md border px-3 py-2 text-sm">
-          <div>This decision is still open. The Arbiter&apos;s next run on this issue will read the analysis in its thread. Analyze anyway?</div>
+          <div>{confirmation}</div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50" onClick={() => void start(true)}>
               Analyze anyway
@@ -318,7 +322,10 @@ function AnalyzeControl({
   );
 }
 
-/** Reloads the record while one analysis of it runs; it stops when that analysis ends, fails or is interrupted. */
+/**
+ * Reloads the record while one analysis of it runs and the worker's stream
+ * isn't connected; it stops when that analysis ends, fails or is interrupted.
+ */
 function RefreshWhileRunning({ analysisId, onTick }: { analysisId: string; onTick: () => void }) {
   const tick = useRef(onTick);
   tick.current = onTick;
@@ -338,12 +345,13 @@ function AnalysisPanel({ analysis, entries, linkProps }: { analysis: AnalysisVie
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <h3 className="text-sm font-medium text-foreground">Analysis</h3>
         {latest ? <span>Of: {snapshotLabel(latest)}</span> : null}
+        {latest ? <span>{originLabel(latest.origin)}</span> : null}
         {latest ? <span>{formatTime(latest.finishedAt)}</span> : null}
         {latest?.runId ? <a className="underline" {...linkProps(runPath(latest.agentId, latest.runId))}>Run {latest.runId.slice(0, 8)}</a> : null}
       </div>
       {running ? (
         <div className="text-sm text-muted-foreground">
-          Analyzing…{" "}
+          {running.origin === "automatic" ? "Analyzing automatically…" : "Analyzing…"}{" "}
           {running.runId ? <a className="underline" {...linkProps(runPath(running.agentId, running.runId))}>Run {running.runId.slice(0, 8)}</a> : null}
         </div>
       ) : null}
@@ -358,13 +366,34 @@ function AnalysisPanel({ analysis, entries, linkProps }: { analysis: AnalysisVie
   );
 }
 
-function ExchangeDetail({ route }: { route: Route }) {
+/**
+ * Reloads the record when the worker streams a status change of one of its
+ * analyses, and once when the stream connects while an analysis runs, to
+ * catch a change made before the page subscribed.
+ */
+function useAnalysisStream(companyId: string, issueId: string | null, running: boolean, refresh: () => void): boolean {
+  const stream = usePluginStream<AnalysisStreamEvent>(analysisStreamChannel(companyId), { companyId });
+  const reload = useRef(refresh);
+  reload.current = refresh;
+  const runningNow = useRef(running);
+  runningNow.current = running;
+  useEffect(() => {
+    if (streamEventConcernsRecord(stream.lastEvent, issueId)) reload.current();
+  }, [stream.lastEvent, issueId]);
+  useEffect(() => {
+    if (stream.connected && runningNow.current) reload.current();
+  }, [stream.connected]);
+  return stream.connected;
+}
+
+function ExchangeDetail({ route, companyId }: { route: Route; companyId: string }) {
   const navigation = useHostNavigation();
   const params: Record<string, unknown> = { issueId: route.issueId };
   if (route.comment) params.comment = route.comment;
   const { data, loading, error, refresh } = usePluginData<ExchangeView>(DATA_KEYS.exchange, params);
   const record = data?.record ?? null;
   const analysis = data?.analysis ?? null;
+  const streamConnected = useAnalysisStream(companyId, record?.issueId ?? null, Boolean(analysis?.running), refresh);
   const result = record ? outcome(record) : null;
   const recordLinks = record ? (
     <>
@@ -403,7 +432,9 @@ function ExchangeDetail({ route }: { route: Route }) {
           )}
         </div>
       ) : null}
-      {analysis?.running ? <RefreshWhileRunning analysisId={analysis.running.id} onTick={() => refresh()} /> : null}
+      {analysis?.running && pollWhileRunning(true, streamConnected) ? (
+        <RefreshWhileRunning analysisId={analysis.running.id} onTick={() => refresh()} />
+      ) : null}
       {analysis ? <AnalysisPanel analysis={analysis} entries={data?.entries ?? []} linkProps={(path) => navigation.linkProps(path)} /> : null}
       {record ? <ReviewPanel record={record} reviews={data?.reviews ?? []} onSaved={() => refresh()} /> : null}
       {data ? (
@@ -432,7 +463,7 @@ export function ArbitrationPage({ context }: PluginPageProps) {
         <h1 className="text-lg font-medium">Arbitration</h1>
         <p className="text-sm text-muted-foreground">Decisions your agents made, from the Arbitration labels on issues.</p>
       </div>
-      {route.issueId ? <ExchangeDetail route={route} /> : <RecordsList route={route} />}
+      {route.issueId ? <ExchangeDetail route={route} companyId={context.companyId} /> : <RecordsList route={route} />}
     </div>
   );
 }

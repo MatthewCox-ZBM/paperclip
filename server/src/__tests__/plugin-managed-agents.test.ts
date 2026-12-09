@@ -343,6 +343,57 @@ describeEmbeddedPostgres("plugin-managed agents", () => {
     expect(reset.agent).toMatchObject({ adapterType: "paperclip_runner", adapterConfig: { provider: "codex" } });
   });
 
+  function claudeManifest(fields: { runner?: "legacy"; adapterConfig?: Record<string, unknown> } = {}): PaperclipPluginManifestV1 {
+    const pluginManifest = manifest();
+    pluginManifest.agents![0] = {
+      ...pluginManifest.agents![0]!,
+      adapterType: "claude_local",
+      adapterConfig: fields.adapterConfig ?? { model: "claude-opus-5-5" },
+      ...(fields.runner ? { runner: fields.runner } : {}),
+    };
+    return pluginManifest;
+  }
+
+  it("creates and resets a managed claude_local agent on the runner and engine its declaration asks for", async () => {
+    const automatic = await seedCompanyAndPlugin({
+      manifest: { ...claudeManifest({ adapterConfig: { model: "claude-opus-5-5", engine: "cli" } }), id: "paperclip.managed-agents-automatic" },
+    });
+    const onAutomatic = await automatic.services.agents.managedReconcile({ companyId: automatic.companyId, agentKey: "wiki-maintainer" });
+    expect(onAutomatic.agent?.adapterType).toBe("paperclip_runner");
+    expect(onAutomatic.agent?.adapterConfig).not.toHaveProperty("engine");
+
+    const declared = await seedCompanyAndPlugin({
+      manifest: claudeManifest({ runner: "legacy", adapterConfig: { model: "claude-opus-5-5", engine: "cli" } }),
+    });
+    const created = await declared.services.agents.managedReconcile({ companyId: declared.companyId, agentKey: "wiki-maintainer" });
+    expect(created.status).toBe("created");
+    expect(created.agent).toMatchObject({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5", engine: "cli" } });
+
+    await db.update(agents).set({ adapterType: "paperclip_runner", adapterConfig: { provider: "claude" }, updatedAt: new Date() })
+      .where(eq(agents.id, created.agentId!));
+    const reset = await declared.services.agents.managedReset({ companyId: declared.companyId, agentKey: "wiki-maintainer" });
+    expect(reset.agent).toMatchObject({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5", engine: "cli" } });
+  });
+
+  it("leaves an existing managed agent's runner, engine and command unchanged when a new plugin version declares them", async () => {
+    const { companyId, pluginId, services } = await seedCompanyAndPlugin({ manifest: claudeManifest() });
+    const created = await services.agents.managedReconcile({ companyId, agentKey: "wiki-maintainer" });
+    const boardSettings = { model: "claude-opus-5-5", engine: "cli", command: "/opt/claude/bin/claude" };
+    await db.update(agents).set({ adapterType: "claude_local", adapterConfig: boardSettings, updatedAt: new Date() })
+      .where(eq(agents.id, created.agentId!));
+
+    const upgraded = claudeManifest({ runner: "legacy", adapterConfig: { model: "claude-opus-5-5", engine: "cli" } });
+    upgraded.version = "0.2.0";
+    await db.update(plugins).set({ version: upgraded.version, manifestJson: upgraded }).where(eq(plugins.id, pluginId));
+    const upgradedServices = buildHostServices(db, pluginId, upgraded.id, createEventBusStub(), undefined, { manifest: upgraded });
+
+    const reconciled = await upgradedServices.agents.managedReconcile({ companyId, agentKey: "wiki-maintainer" });
+    expect(reconciled.status).toBe("resolved");
+    expect(reconciled.agentId).toBe(created.agentId);
+    expect(reconciled.agent?.adapterType).toBe("claude_local");
+    expect(reconciled.agent?.adapterConfig).toEqual(boardSettings);
+  });
+
   it("materializes declared managed agent instructions with local folder paths", async () => {
     const previousHome = process.env.PAPERCLIP_HOME;
     const previousInstance = process.env.PAPERCLIP_INSTANCE_ID;

@@ -47,6 +47,7 @@ import { pluginCapabilityValidator } from "./plugin-capability-validator.js";
 import { pluginRegistryService } from "./plugin-registry.js";
 import { announcePluginManifestChange } from "./plugin-manifest-revision.js";
 import type { PluginWorkerManager, WorkerStartOptions, WorkerToHostHandlers } from "./plugin-worker-manager.js";
+import { streamNotificationPublisher, type PluginStreamBus } from "./plugin-stream-bus.js";
 import type { PluginEventBus } from "./plugin-event-bus.js";
 import type { PluginJobScheduler } from "./plugin-job-scheduler.js";
 import type { PluginJobStore } from "./plugin-job-store.js";
@@ -432,6 +433,12 @@ export interface PluginRuntimeServices {
     deploymentMode?: "local_trusted" | "authenticated";
     deploymentExposure?: "private" | "public";
   };
+  /**
+   * Bus that carries each worker's `ctx.streams` notifications to the SSE
+   * clients of the stream bridge route. Without it, stream notifications are
+   * dropped.
+   */
+  streamBus?: PluginStreamBus;
 }
 
 // ---------------------------------------------------------------------------
@@ -2364,6 +2371,7 @@ export function pluginLoader(
       lifecycleManager,
       buildHostHandlers,
       instanceInfo,
+      streamBus,
     } = runtimeServices;
 
     try {
@@ -2460,6 +2468,7 @@ export function pluginLoader(
         // set is exactly the plugin's configured companies — proactive access
         // never reaches an unconfigured company.
         proactiveCompanyScopes: configRows.map((row) => row.companyId),
+        ...(streamBus ? { onStreamNotification: streamNotificationPublisher(streamBus, pluginId) } : {}),
       };
 
       if (prebuiltOnly) {
