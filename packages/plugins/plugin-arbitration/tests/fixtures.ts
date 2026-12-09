@@ -146,3 +146,45 @@ export const agreementComments = [
 ];
 
 export const plainIssue = issue({ id: "p1", title: "Not a record", projectId: PROJECT });
+
+export const THREE_PROPOSAL_ID = "33333333-0000-4000-8000-000000000003";
+
+export const threeProposalIssue = issue({
+  id: THREE_PROPOSAL_ID,
+  identifier: "HLA-9001",
+  title: "qa-99 AC 4: which release note covers the synthetic case",
+  description: "Proposal 1: Option A keeps the note, Option B drops it. Recommend Option B.",
+  createdByAgentId: COORDINATOR,
+  assigneeAgentId: ARBITER,
+  status: "done",
+  kvLabels: {
+    "arbitration.kind": "decision",
+    "arbitration.state": "decided",
+    "arbitration.proposal": "3",
+    "arbitration.option": "A",
+    "arbitration.subject": "qa-99",
+    "arbitration.subject_issue": "HLA-9000",
+    "arbitration.project": PROJECT,
+  },
+  createdAt: new Date("2026-12-09T04:14:00Z"),
+  updatedAt: new Date("2026-12-09T05:40:00Z"),
+});
+
+function threeProposalComment(id: string, minute: string, labels: Record<string, string>, authorAgentId = ARBITER) {
+  return comment({
+    id,
+    issueId: THREE_PROPOSAL_ID,
+    authorAgentId,
+    body: `Body of ${id}`,
+    kvLabels: labels,
+    createdAt: new Date(`2026-12-09T05:${minute}:00Z`),
+  });
+}
+
+export const threeProposalComments = [
+  threeProposalComment("33333333-0000-4000-8000-0000000000a1", "00", { "arbitration.step": "verdict", "arbitration.verdict": "rejected", "arbitration.proposal": "1" }),
+  threeProposalComment("33333333-0000-4000-8000-0000000000a2", "10", { "arbitration.step": "proposal", "arbitration.proposal": "2" }, COORDINATOR),
+  threeProposalComment("33333333-0000-4000-8000-0000000000a3", "20", { "arbitration.step": "verdict", "arbitration.verdict": "rejected", "arbitration.proposal": "2" }),
+  threeProposalComment("33333333-0000-4000-8000-0000000000a4", "30", { "arbitration.step": "proposal", "arbitration.proposal": "3" }, COORDINATOR),
+  threeProposalComment("33333333-0000-4000-8000-0000000000a5", "40", { "arbitration.step": "verdict", "arbitration.verdict": "decided", "arbitration.proposal": "3", "arbitration.option": "A" }),
+];
