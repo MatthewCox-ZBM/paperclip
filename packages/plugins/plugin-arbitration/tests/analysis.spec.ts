@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { extractAgentMentionIds } from "@paperclipai/shared";
 import {
   ANALYSIS_MESSAGE_MAX_CHARS,
+  AUTOMATIC_ANALYSIS_STATES,
   ANALYSIS_STALE_AFTER_MS,
   INTERRUPTED_BY_TIMEOUT,
   analysisBadges,
@@ -9,6 +11,7 @@ import {
   analysisView,
   analystInSetup,
   analystLaneRefusal,
+  automaticAnalysisCheck,
   buildAnalysisMessage,
   checkReply,
   exchangeIndex,
@@ -20,7 +23,7 @@ import {
   withScopeRetry,
   type DecisionAnalysis,
 } from "../src/analysis.js";
-import { DECISION_STATES } from "../src/contract.js";
+import { DECISION_STATES, type DecisionState } from "../src/contract.js";
 import { agentSummaries, exchangeEntries, holderRecords } from "../src/records.js";
 import { memoryDb } from "./memory-db.js";
 import {
@@ -64,6 +67,7 @@ function analysis(overrides: Partial<DecisionAnalysis>): DecisionAnalysis {
     runId: "run-1",
     commentId: "comment-1",
     error: null,
+    origin: "click",
     requestedByUserId: "local-board",
     createdAt: "2026-12-09T06:00:00.000Z",
     finishedAt: "2026-12-09T06:10:00.000Z",
@@ -136,11 +140,23 @@ describe("checkReply", () => {
   });
 });
 
+/**
+ * The team's tooling (paperclip-teams hl7/tools/handoff.py, DECISION_RE and
+ * PROGRESS_RE at lines 3504 and 3518) counts a comment as a decision step only
+ * when its body carries one of these markers.
+ */
+const TEAM_STEP_MARKERS = [/<!-- hl7-decision (proposal|verdict|developer|answered|overruled)/, /<!-- hl7-decision-progress (\d+) (\d+) -->/];
+
 describe("analysisCommentBody and stripAgentMentions", () => {
-  it("opens with the plugin's own line, never a marker the team's tools read as a step", () => {
-    const body = analysisCommentBody({ snapshot: analysis({}), agentName: "Arbitration Analyst", runId: "1a2b3c4d-0000-4000-8000-000000000000", synopsis: SYNOPSIS });
-    expect(body.split("\n")[0]).toBe("**Decision analysis** of proposal 3 of 3 (decided, Option A), requested by a board user. Arbitration Analyst, run 1a2b3c4d.");
+  it.each([
+    ["click", "requested by a board user"],
+    ["automatic", "started automatically when the decision reached this state"],
+  ] as const)("opens a %s analysis with the plugin's own line, never a marker the team's tools read as a step", (origin, who) => {
+    const body = analysisCommentBody({ snapshot: analysis({}), origin, agentName: "Arbitration Analyst", runId: "1a2b3c4d-0000-4000-8000-000000000000", synopsis: SYNOPSIS });
+    const firstLine = body.split("\n")[0];
+    expect(firstLine).toBe(`**Decision analysis** of proposal 3 of 3 (decided, Option A), ${who}. Arbitration Analyst, run 1a2b3c4d.`);
     expect(body.startsWith("<!--")).toBe(false);
+    for (const marker of TEAM_STEP_MARKERS) expect(marker.test(firstLine)).toBe(false);
     expect(body).toContain(SYNOPSIS);
   });
 
@@ -155,9 +171,9 @@ describe("analysisCommentBody and stripAgentMentions", () => {
   });
 
   it("describes an overruled and a stateless record without an option it doesn't have", () => {
-    const overruled = analysisCommentBody({ snapshot: { recordState: "overruled", recordProposal: 2, recordOption: "B" }, agentName: "A", runId: "r", synopsis: SYNOPSIS });
+    const overruled = analysisCommentBody({ snapshot: { recordState: "overruled", recordProposal: 2, recordOption: "B" }, origin: "click", agentName: "A", runId: "r", synopsis: SYNOPSIS });
     expect(overruled.split("\n")[0]).toContain("of proposal 2 of 2 (overruled, was Option B)");
-    const bare = analysisCommentBody({ snapshot: { recordState: null, recordProposal: null, recordOption: null }, agentName: "A", runId: "r", synopsis: SYNOPSIS });
+    const bare = analysisCommentBody({ snapshot: { recordState: null, recordProposal: null, recordOption: null }, origin: "click", agentName: "A", runId: "r", synopsis: SYNOPSIS });
     expect(bare.split("\n")[0]).toContain("of the decision (no state)");
   });
 });
@@ -307,5 +323,48 @@ describe("analystLaneRefusal", () => {
     expect(analystLaneRefusal({ ...base, adapterType: "claude_local", adapterConfig: { engine: "cli" } })).toBeNull();
     expect(analystLaneRefusal({ ...base, adapterType: "claude_local", adapterConfig: { engine: " CLI ", command: "/opt/claude/bin/claude" } })).toBeNull();
     expect(analystLaneRefusal({ ...base, adapterType: "codex_local", adapterConfig: {} })).toBeNull();
+  });
+});
+
+describe("automaticAnalysisCheck", () => {
+  const at = (state: DecisionState, proposal = 3, option: string | null = state === "decided" ? "A" : null) => ({ state, proposal, option });
+
+  it("starts on exactly the six listed states", () => {
+    expect([...AUTOMATIC_ANALYSIS_STATES].sort()).toEqual(["answered", "decided", "developer", "exhausted", "overruled", "reserved"]);
+    for (const state of DECISION_STATES) {
+      expect(automaticAnalysisCheck(at(state), [])).toBe((AUTOMATIC_ANALYSIS_STATES as readonly string[]).includes(state) ? "due" : "not-a-listed-state");
+    }
+    expect(automaticAnalysisCheck({ state: null, proposal: null, option: null }, [])).toBe("not-a-listed-state");
+  });
+
+  it("waits while any analysis of the decision runs", () => {
+    expect(automaticAnalysisCheck(at("answered"), [analysis({ status: "running", recordState: "developer" })])).toBe("running");
+  });
+
+  it("starts nothing when the newest analysis, of any origin or outcome, was of the same state, proposal and option", () => {
+    for (const newest of [analysis({}), analysis({ origin: "automatic", requestedByUserId: null }), analysis({ status: "failed" }), analysis({ status: "interrupted" })]) {
+      expect(automaticAnalysisCheck(at("decided"), [newest])).toBe("already-analyzed");
+    }
+  });
+
+  it("starts again once the decision reaches a listed state the newest analysis wasn't of", () => {
+    expect(automaticAnalysisCheck(at("overruled", 3, "A"), [analysis({})])).toBe("due");
+    expect(automaticAnalysisCheck(at("decided", 4, "A"), [analysis({})])).toBe("due");
+    expect(automaticAnalysisCheck(at("decided"), [analysis({ recordState: "developer", recordOption: null }), analysis({})])).toBe("due");
+  });
+});
+
+describe("the origin of a stored analysis", () => {
+  it("stores and reads back a click's user and an automatic analysis with none", async () => {
+    const store = sqlAnalysisStore(memoryDb("plugin_arbitration_test"));
+    const automatic = analysis({ id: "an-auto", status: "running", origin: "automatic", requestedByUserId: null, sessionId: null, runId: null, commentId: null, finishedAt: null });
+    expect(await store.startRunning(automatic)).toBe(true);
+    expect(await store.listForIssue("company-1", THREE_PROPOSAL_ID)).toEqual([automatic]);
+  });
+
+  it("adds the column with every earlier analysis counted as a click, and lets an automatic one have no user", () => {
+    const migration = readFileSync(new URL("../migrations/003_analysis_origin.sql", import.meta.url), "utf8");
+    expect(migration).toContain("ADD COLUMN origin text NOT NULL DEFAULT 'click' CHECK (origin IN ('click', 'automatic'))");
+    expect(migration).toContain("ALTER COLUMN requested_by_user_id DROP NOT NULL");
   });
 });

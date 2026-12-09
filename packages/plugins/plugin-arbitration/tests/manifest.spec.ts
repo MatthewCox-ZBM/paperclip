@@ -43,11 +43,17 @@ describe("the analyst agent and the settings form", () => {
     expect(analyst.instructions?.content).not.toContain("{{");
   });
 
-  it("offers one boolean setting, on by default, with no format the host's validator would refuse", () => {
+  it("offers Analysis enabled, on by default, and Automatic Analysis, off by default, with no format the host's validator would refuse", () => {
     const schema = manifest.instanceConfigSchema as { properties: Record<string, Record<string, unknown>> };
-    expect(Object.keys(schema.properties)).toEqual([CONFIG_KEYS.analysisEnabled]);
+    expect(Object.keys(schema.properties)).toEqual([CONFIG_KEYS.analysisEnabled, CONFIG_KEYS.automaticAnalysis]);
     expect(schema.properties[CONFIG_KEYS.analysisEnabled]).toMatchObject({ type: "boolean", default: true, title: "Analysis enabled" });
+    expect(schema.properties[CONFIG_KEYS.automaticAnalysis]).toMatchObject({ type: "boolean", default: false, title: "Automatic Analysis" });
     expect(JSON.stringify(schema)).not.toContain('"format"');
+  });
+
+  it("subscribes to issue events for Automatic Analysis, a capability a board user approves on upgrade", () => {
+    expect(manifest.capabilities).toContain("events.subscribe");
+    expect(manifest.version).toBe("0.4.0");
   });
 });
 
@@ -66,8 +72,9 @@ describe("database migrations", () => {
     }
   });
 
-  it("create the reviews table, then the analyses table with at most one running analysis per issue", () => {
-    expect(files).toEqual(["001_decision_reviews.sql", "002_decision_analyses.sql"]);
+  it("create the reviews table, then the analyses table with at most one running analysis per issue, then record each analysis's origin", () => {
+    expect(files).toEqual(["001_decision_reviews.sql", "002_decision_analyses.sql", "003_analysis_origin.sql"]);
+    expect(readFileSync(new URL(files[2], dir), "utf8")).toContain(`ALTER TABLE ${namespace}.decision_analyses ADD COLUMN origin`);
     expect(readFileSync(new URL(files[0], dir), "utf8")).toContain(`CREATE TABLE ${namespace}.decision_reviews`);
     const analyses = readFileSync(new URL(files[1], dir), "utf8");
     expect(analyses).toContain(`CREATE TABLE ${namespace}.decision_analyses`);

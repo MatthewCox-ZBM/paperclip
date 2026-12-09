@@ -1,5 +1,5 @@
 import type { StatusBadgeVariant } from "@paperclipai/plugin-sdk/ui";
-import type { AnalysisBadge, DecisionAnalysis } from "../analysis.js";
+import type { AnalysisBadge, AnalysisOrigin, DecisionAnalysis } from "../analysis.js";
 import { PAGE_ROUTE } from "../constants.js";
 import type { RecordKind } from "../contract.js";
 import type { ExchangeEntry, RecordRow, RecordSnapshot } from "../records.js";
@@ -153,6 +153,10 @@ export function streamEventConcernsRecord(event: AnalysisStreamEvent | null, iss
   return event !== null && issueId !== null && event.issueId === issueId;
 }
 
+export function originLabel(origin: AnalysisOrigin): string {
+  return origin === "automatic" ? "Automatic" : "Requested by a board user";
+}
+
 export function analysisBadgeLabel(badge: AnalysisBadge): { label: string; status: StatusBadgeVariant } {
   return badge === "current" ? { label: "Analysis", status: "info" } : { label: "Analysis (superseded)", status: "pending" };
 }
@@ -169,7 +173,8 @@ export function failureText(cause: unknown): string {
   return typeof cause === "string" ? cause : "The action failed without a message";
 }
 
-export function analysisFailureText(analysis: Pick<DecisionAnalysis, "status" | "error">): string {
+export function analysisFailureText(analysis: Pick<DecisionAnalysis, "status" | "error" | "origin">): string {
   const what = analysis.status === "interrupted" ? "was interrupted" : "failed";
-  return `The last analysis ${what}: ${analysis.error ?? "no reason recorded"}`;
+  const which = analysis.origin === "automatic" ? "last automatic analysis" : "last analysis";
+  return `The ${which} ${what}: ${analysis.error ?? "no reason recorded"}`;
 }

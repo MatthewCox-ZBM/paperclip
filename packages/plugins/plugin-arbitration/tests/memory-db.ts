@@ -28,6 +28,7 @@ export const ANALYSIS_COLUMNS = [
   "run_id",
   "comment_id",
   "error",
+  "origin",
   "requested_by_user_id",
   "created_at",
   "finished_at",
@@ -72,7 +73,7 @@ export function memoryDb(namespace: string): MemoryDb {
       analyses.push({
         id: params[0], company_id: params[1], issue_id: params[2], record_state: params[3], record_proposal: params[4],
         record_option: params[5], status: "running", agent_id: params[6], session_id: null, run_id: null, comment_id: null,
-        error: null, requested_by_user_id: params[7], created_at: params[8], finished_at: null,
+        error: null, origin: params[7], requested_by_user_id: params[8], created_at: params[9], finished_at: null,
       });
       return 1;
     }

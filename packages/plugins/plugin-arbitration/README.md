@@ -137,8 +137,8 @@ or running.
 
 Every analysis run has no issue. The Paperclip Runner refuses such a run (`paperclip_runner_task_required`), and a
 `claude_local` agent on any engine but `cli` runs the Claude Code bundled with Paperclip, which has been too old for
-`claude-opus-5-5` (`claude_cli_version_incompatible`). So before it starts an analysis the plugin reads the analyst and
-refuses while:
+`claude-opus-5-5` (`claude_cli_version_incompatible`). So before it starts an analysis, by click or automatically, the
+plugin reads the analyst and refuses while:
 
 - its adapter type is `paperclip_runner`: the refusal gives the two board commands,
   `paperclipai agent update <analyst id> --payload-json '{"runner":"legacy"}'`, then
@@ -147,6 +147,28 @@ refuses while:
 
 The page shows the refusal beside **Analyze**, with the analyst's id filled in. With `engine: "cli"` and no `command`,
 the adapter runs the `claude` on the Paperclip server's `PATH`; a board user may set `command` to another one.
+
+### Automatic Analysis
+
+With **Automatic Analysis** on (off by default), the plugin analyzes a decision, with no click, each time its
+`arbitration.state` label changes to `decided`, `answered`, `overruled`, `developer`, `reserved` or `exhausted`:
+
+- It listens to `issue.updated` and, on each event, reads the issue's current labels; the event's payload decides
+  nothing.
+- Each state is analyzed once: the plugin starts nothing while the newest analysis of the decision, by click or
+  automatic and whatever its outcome, is of the same state, proposal and option. A failed or refused automatic
+  analysis is not retried; **Analyze** runs it again.
+- One at a time: while an analysis of the decision runs, a state change starts nothing. When that analysis ends, the
+  plugin checks the decision again and analyzes the state it reached, if that is a listed one not analyzed yet. The
+  earlier analysis then shows as superseded.
+- Its own comment starts nothing: a comment doesn't change the state label.
+- It asks for no confirmation, also on a decision still open (`developer`, `reserved`): switching the setting on is the
+  consent. The comment's first line says it was started automatically, and the page labels the analysis
+  **Automatic**.
+- The runner and engine check above applies. An automatic analysis it refuses is recorded as failed, with the reason,
+  and the page shows it as the last automatic analysis's failure.
+- No backfill: a decision already in a listed state when the setting is switched on is analyzed only when its state
+  changes again.
 
 ### Limits
 
@@ -162,19 +184,25 @@ the adapter runs the `claude` on the Paperclip server's `PATH`; a board user may
 | Plugin streams | A server older than this fork's stream bus wiring builds no stream bus, so `GET /api/plugins/:pluginId/bridge/stream/:channel` answers 501; a worker restart closes the stream | The page reloads the record every ten seconds while an analysis of it runs and the stream isn't connected, and stops when it ends. |
 
 The analysis is kept in the plugin's table `decision_analyses` (the record as analysed, status `running`, `done`,
-`failed` or `interrupted`, the agent, session, run and comment, the error, who asked and when). It goes when its issue
-is deleted.
+`failed` or `interrupted`, the agent, session, run and comment, the error, its origin `click` or `automatic`, the
+board user who asked, if any, and when). It goes when its issue is deleted.
 
 ### Settings
 
-**Plugins → Arbitration → Settings** has one switch, **Analysis enabled** (on by default). Save the settings once for
-each company that uses Analyze: the plugin posts the analysis after the click, outside any request, and Paperclip
-allows that only for a company with saved plugin settings.
+**Plugins → Arbitration → Settings** has two switches:
+
+- **Analysis enabled** (on by default): shows **Analyze** on decision records.
+- **Automatic Analysis** (off by default): analyzes a decision when its state changes (see **Automatic Analysis**). It
+  needs **Analysis enabled**.
+
+Save the settings once for each company that uses Analyze: the plugin posts the analysis after the click, outside any
+request, and Paperclip allows that only for a company with saved plugin settings.
 
 ### Cost
 
-Each click is one run of the analyst on Claude Opus 5.5 at `xhigh` effort; Paperclip prices it like any agent run,
-under the analyst's name in the cost views. The analyst has no monthly budget. To cap its spend, set a budget on the
+Each analysis, by click or automatic, is one run of the analyst on Claude Opus 5.5 at `xhigh` effort; Paperclip prices
+it like any agent run, under the analyst's name in the cost views. With Automatic Analysis on, the number of runs
+follows the number of decisions reaching a listed state, with no click to bound it. The analyst has no monthly budget. To cap its spend, set a budget on the
 analyst's own page: the plugin applies its manifest's settings only when it creates the analyst.
 
 ## Capabilities
@@ -184,6 +212,7 @@ The plugin reads issues and writes one kind of thing to them: the analysis comme
 - `issues.read`, `issue.comments.read`, `projects.read`, `agents.read`: the records and their exchanges;
 - `issue.comments.create`: the analysis comment, posted as the analyst;
 - `agents.managed`: the Arbitration Analyst, created per company on first use;
+- `events.subscribe`: `issue.updated`, for Automatic Analysis;
 - `agent.sessions.create`, `agent.sessions.send`, `agent.sessions.close`: the analyst's session and its run;
 - `database.namespace.migrate`, `database.namespace.read`, `database.namespace.write`: the reviews and analyses
   tables (`migrations/`), which may read the core `issues` table for their foreign keys;
@@ -206,7 +235,9 @@ without the workspace links. The manifest reads `agents/analyst/AGENTS.md` when 
 once.
 
 Upgrading from 0.2.0 adds capabilities, so the upgraded plugin waits for a board user to approve them. Then save the
-plugin's settings once for the company (see **Settings**).
+plugin's settings once for the company (see **Settings**). Upgrading from 0.3.x to 0.4.0 adds `events.subscribe` and
+migration `003_analysis_origin.sql`; an existing analyst keeps its runner, engine and command, because Paperclip
+applies a managed agent's declaration only when it creates or resets the agent.
 
 ## Test
 

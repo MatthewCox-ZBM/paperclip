@@ -27,6 +27,7 @@ import {
   formatTime,
   listPath,
   matchesReviewFilter,
+  originLabel,
   outcome,
   pollWhileRunning,
   readRoute,
@@ -344,12 +345,13 @@ function AnalysisPanel({ analysis, entries, linkProps }: { analysis: AnalysisVie
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <h3 className="text-sm font-medium text-foreground">Analysis</h3>
         {latest ? <span>Of: {snapshotLabel(latest)}</span> : null}
+        {latest ? <span>{originLabel(latest.origin)}</span> : null}
         {latest ? <span>{formatTime(latest.finishedAt)}</span> : null}
         {latest?.runId ? <a className="underline" {...linkProps(runPath(latest.agentId, latest.runId))}>Run {latest.runId.slice(0, 8)}</a> : null}
       </div>
       {running ? (
         <div className="text-sm text-muted-foreground">
-          Analyzing…{" "}
+          {running.origin === "automatic" ? "Analyzing automatically…" : "Analyzing…"}{" "}
           {running.runId ? <a className="underline" {...linkProps(runPath(running.agentId, running.runId))}>Run {running.runId.slice(0, 8)}</a> : null}
         </div>
       ) : null}
