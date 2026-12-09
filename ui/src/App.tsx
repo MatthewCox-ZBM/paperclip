@@ -11,6 +11,7 @@ import { ConferenceRoomChatGate } from "./components/ConferenceRoomChatGate";
 import { ResponsibilitiesGate } from "./components/ResponsibilitiesGate";
 import { CompanyHomeRedirect } from "./components/CompanyHomeRedirect";
 import { useCompanyHomePath } from "./hooks/useCompanyHomePath";
+import { usePluginPageRouteRoots } from "./hooks/usePluginPageRouteRoots";
 import { CasesExperimentalGate } from "./components/CasesExperimentalGate";
 import { StatusCardsExperimentalGate } from "./components/StatusCardsExperimentalGate";
 import { CloudManagedPageGate } from "./components/CloudManagedPageGate";
@@ -738,6 +739,18 @@ function UnprefixedBoardRedirect() {
   );
 }
 
+function CompanyPrefixOrPluginPage({ children }: { children: ReactNode }) {
+  const { companyPrefix } = useParams<{ companyPrefix: string }>();
+  const { companies, loading } = useCompany();
+  const requested = companyPrefix?.toUpperCase() ?? null;
+  const unknownPrefix = requested !== null && !loading && companies.length > 0
+    && !companies.some((company) => company.issuePrefix.toUpperCase() === requested);
+  const { roots, loaded } = usePluginPageRouteRoots(unknownPrefix);
+  if (unknownPrefix && !loaded) return <PaperclipLoading />;
+  if (unknownPrefix && requested && roots.has(requested.toLowerCase())) return <UnprefixedBoardRedirect />;
+  return <>{children}</>;
+}
+
 function NoCompaniesStartPage() {
   const { openOnboarding } = useDialogActions();
   const { t } = useTranslation();
@@ -892,7 +905,10 @@ export function App() {
           <Route path="execution-workspaces/:workspaceId/runtime-logs" element={<UnprefixedExecutionWorkspaceRedirect />} />
           <Route path="execution-workspaces/:workspaceId/issues" element={<UnprefixedExecutionWorkspaceRedirect />} />
           <Route path="execution-workspaces/:workspaceId/routines" element={<UnprefixedExecutionWorkspaceRedirect />} />
-          <Route path=":companyPrefix" element={streamlinedUiEnabled ? <Layout /> : <ProductionLayout />}>
+          <Route
+            path=":companyPrefix"
+            element={<CompanyPrefixOrPluginPage>{streamlinedUiEnabled ? <Layout /> : <ProductionLayout />}</CompanyPrefixOrPluginPage>}
+          >
             {boardRoutes(streamlinedUiEnabled, combinedInboxTasksEnabled)}
           </Route>
           <Route path="*" element={<NotFoundPage scope="global" />} />

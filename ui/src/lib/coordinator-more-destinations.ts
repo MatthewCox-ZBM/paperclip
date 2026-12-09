@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import type { PluginUiContribution } from "@/api/plugins";
+import { pluginPageRoutes } from "./plugin-page-routes";
 
 export type MoreDestinationSection = "workspace" | "system" | "experimental" | "plugins";
 
@@ -19,18 +20,9 @@ export function pluginPageDestinations(
   contributions: readonly PluginUiContribution[] | undefined,
   icon: LucideIcon,
 ): MoreDestination[] {
-  const seen = new Set<string>();
-  const pages: MoreDestination[] = [];
-  for (const contribution of contributions ?? []) {
-    for (const slot of contribution.slots) {
-      if (slot.type !== "page") continue;
-      const to = slot.routePath ? `/${slot.routePath}` : `/plugins/${contribution.pluginId}`;
-      if (seen.has(to)) continue;
-      seen.add(to);
-      pages.push({ label: slot.displayName, to, icon, section: "plugins" });
-    }
-  }
-  return pages.sort((a, b) => a.label.localeCompare(b.label) || a.to.localeCompare(b.to));
+  return pluginPageRoutes(contributions)
+    .map((route): MoreDestination => ({ label: route.label, to: route.path, icon, section: "plugins" }))
+    .sort((a, b) => a.label.localeCompare(b.label) || a.to.localeCompare(b.to));
 }
 
 export function moreMenuEntries(destinations: readonly MoreDestination[]): MoreMenuEntry[] {
