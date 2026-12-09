@@ -353,6 +353,21 @@ describe("analysis", () => {
     expect(db.analyses).toHaveLength(0);
   });
 
+  it("waits while Paperclip sets up a new analyst, then starts the analysis", async () => {
+    const resolution = await harness.ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, COMPANY);
+    const preparing = { ...resolution.agent!, status: "paused" as const, pauseReason: null, lifecycleState: "preparing" as const };
+    vi.spyOn(harness.ctx.agents.managed, "reconcile").mockResolvedValueOnce({ ...resolution, agent: preparing });
+    const result = await analyze();
+    expect(db.analyses).toEqual([expect.objectContaining({ id: result.analysisId, status: "running", agent_id: preparing.id })]);
+  });
+
+  it("says on the page when Paperclip is still setting up the analyst", async () => {
+    const agent = (await harness.ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, COMPANY)).agent!;
+    harness.seed({ agents: [{ ...agent, status: "paused", pauseReason: null, lifecycleState: "verifying" }] });
+    const view = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
+    expect(view.analysis?.availability).toMatchObject({ allowed: false, reason: "Paperclip is still setting up Arbitration Analyst. Try again in a minute." });
+  });
+
   it("marks a running analysis failed when Paperclip refuses the wake", async () => {
     vi.spyOn(harness.ctx.agents.sessions, "sendMessage").mockRejectedValueOnce(new Error("Agent wakeup was skipped by heartbeat policy"));
     await expect(analyze()).rejects.toThrow("skipped by heartbeat policy");

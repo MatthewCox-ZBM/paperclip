@@ -14,6 +14,7 @@ import {
   INTERRUPTED_BY_RESTART,
   INTERRUPTED_BY_TIMEOUT,
   analysisCommentBody,
+  analystInSetup,
   analysisView,
   buildAnalysisMessage,
   checkReply,
@@ -21,6 +22,7 @@ import {
   needsConfirmation,
   sqlAnalysisStore,
   staleCutoff,
+  waitForAnalystSetup,
   withScopeRetry,
   type AnalysisStatus,
   type AnalysisStore,
@@ -118,7 +120,9 @@ function settingsRefusal(companyId: string): string | null {
 }
 
 function analystRefusal(agent: Agent | null): string | null {
-  if (!agent || !UNAVAILABLE_ANALYST_STATUSES.has(agent.status)) return null;
+  if (!agent) return null;
+  if (analystInSetup(agent)) return `Paperclip is still setting up ${agent.name}. Try again in a minute.`;
+  if (!UNAVAILABLE_ANALYST_STATUSES.has(agent.status)) return null;
   if (agent.status === "pending_approval") return `${agent.name} is waiting for a board user's approval.`;
   if (agent.status === "terminated") return `${agent.name} is terminated.`;
   return `${agent.name} is paused${agent.pauseReason ? ` (${agent.pauseReason})` : ""}.`;
@@ -424,8 +428,10 @@ async function startAnalysis(
   }
   const analysisCommentIds = new Set(previous.flatMap((analysis) => (analysis.commentId ? [analysis.commentId] : [])));
   const prompt = buildAnalysisMessage(record, entries, analysisCommentIds);
-  const agent = (await ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, companyId)).agent;
-  if (!agent) throw new Error("Paperclip didn't create the Arbitration Analyst for this company");
+  const reconciled = (await ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, companyId)).agent;
+  if (!reconciled) throw new Error("Paperclip didn't create the Arbitration Analyst for this company");
+  const agent = await waitForAnalystSetup(reconciled, async () => (await ctx.agents.managed.get(ANALYST_AGENT_KEY, companyId)).agent);
+  if (!agent) throw new Error("The Arbitration Analyst was removed while Paperclip set it up");
   const refusal = analystRefusal(agent);
   if (refusal) throw new Error(refusal);
   const analysis: DecisionAnalysis = {
