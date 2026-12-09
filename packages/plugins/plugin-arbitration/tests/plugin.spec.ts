@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "@paperclipai/plugin-sdk";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
-import { ACTION_KEYS, ANALYST_AGENT_KEY, DATA_KEYS, analysisStreamChannel } from "../src/constants.js";
+import { ACTION_KEYS, ANALYST_AGENT_KEY, DATA_KEYS } from "../src/constants.js";
 import manifest from "../src/manifest.js";
 import plugin, { ISSUE_PAGE_SIZE, analysisEnabled, analysisTaskKey, parseProjectFilter } from "../src/worker.js";
 import { ANALYSIS_ACTIVITY_ACTION, INTERRUPTED_BY_RESTART } from "../src/analysis.js";
@@ -182,15 +182,10 @@ describe("analysis", () => {
     "## 3. Approved proposal: proposal 3, Option A",
   ].join("\n");
   const decisionId = threeProposalIssue.id;
-  let emitted: Array<{ channel: string; event: unknown }>;
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-09T06:00:00.000Z") });
     await plugin.definition.onConfigChanged?.({ analysisEnabled: true }, { companyId: COMPANY });
-    emitted = [];
-    vi.spyOn(harness.ctx.streams, "emit").mockImplementation((channel, event) => {
-      emitted.push({ channel, event });
-    });
   });
 
   afterEach(() => {
@@ -241,7 +236,6 @@ describe("analysis", () => {
     expect(prompt).toContain(`GET /api/issues/${decisionId}/comments?order=asc`);
     expect(prompt).toContain("Verdict on proposal 3: decided, Option A");
     expect(db.analyses).toEqual([expect.objectContaining({ id: result.analysisId, status: "running", run_id: result.runId, agent_id: agent.id, record_state: "decided", record_proposal: 3, record_option: "A", requested_by_user_id: "local-board" })]);
-    expect(emitted).toEqual([{ channel: analysisStreamChannel(decisionId), event: { type: "analysis", analysisId: result.analysisId, status: "running" } }]);
 
     finish({ runId: result.runId, eventType: "done", message: `Here it is.\n${SYNOPSIS}` });
     await settledAs(result.analysisId, "done");
@@ -259,7 +253,6 @@ describe("analysis", () => {
     expect(harness.activity).toEqual([
       expect.objectContaining({ message: ANALYSIS_ACTIVITY_ACTION, entityType: "issue", entityId: decisionId, metadata: expect.objectContaining({ analysisId: result.analysisId, commentId, analystAgentId: agent.id }) }),
     ]);
-    await vi.waitFor(() => expect(emitted.at(-1)?.event).toEqual({ type: "analysis", analysisId: result.analysisId, status: "done" }));
 
     const view = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
     expect(view.entries.at(-1)).toMatchObject({ id: commentId, authorAgentId: agent.id, authorAgentName: "Arbitration Analyst" });
@@ -372,7 +365,6 @@ describe("analysis", () => {
     vi.spyOn(harness.ctx.agents.sessions, "sendMessage").mockRejectedValueOnce(new Error("Agent wakeup was skipped by heartbeat policy"));
     await expect(analyze()).rejects.toThrow("skipped by heartbeat policy");
     expect(db.analyses[0]).toMatchObject({ status: "failed", error: "Paperclip didn't start the analyst's run: Agent wakeup was skipped by heartbeat policy" });
-    expect(emitted.at(-1)?.event).toMatchObject({ status: "failed" });
   });
 
   it("marks every running analysis interrupted when the worker starts again", async () => {

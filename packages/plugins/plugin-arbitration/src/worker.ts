@@ -24,12 +24,11 @@ import {
   staleCutoff,
   waitForAnalystSetup,
   withScopeRetry,
-  type AnalysisStatus,
   type AnalysisStore,
   type AnalysisView,
   type DecisionAnalysis,
 } from "./analysis.js";
-import { ACTION_KEYS, ANALYST_AGENT_KEY, CONFIG_KEYS, DATA_KEYS, PLUGIN_ID, analysisStreamChannel } from "./constants.js";
+import { ACTION_KEYS, ANALYST_AGENT_KEY, CONFIG_KEYS, DATA_KEYS, PLUGIN_ID } from "./constants.js";
 import { AGREEMENT_ID_LENGTH } from "./contract.js";
 import {
   agentSummaries,
@@ -53,7 +52,6 @@ import {
   type ReviewStore,
 } from "./reviews.js";
 import type {
-  AnalysisStreamEvent,
   AnalyzeResult,
   ExchangeView,
   ProjectOption,
@@ -279,13 +277,6 @@ async function recordReview(
   return { review, status: reviewStatus(record, [review]) };
 }
 
-function announce(ctx: PluginContext, analysis: Pick<DecisionAnalysis, "id" | "companyId" | "issueId">, status: AnalysisStatus): void {
-  const channel = analysisStreamChannel(analysis.issueId);
-  const event: AnalysisStreamEvent = { type: "analysis", analysisId: analysis.id, status };
-  ctx.streams.open(channel, analysis.companyId);
-  ctx.streams.emit(channel, event);
-}
-
 async function failAnalysis(
   ctx: PluginContext,
   store: AnalysisStore,
@@ -295,7 +286,6 @@ async function failAnalysis(
 ): Promise<void> {
   await withScopeRetry(() => store.finish(analysis.id, { status: "failed", runId, error, finishedAt: new Date().toISOString() }));
   ctx.logger.warn("arbitration analysis failed", { analysisId: analysis.id, issueId: analysis.issueId, runId, error });
-  announce(ctx, analysis, "failed");
 }
 
 async function settleAnalysis(ctx: PluginContext, store: AnalysisStore, job: AnalysisJob, event: AgentSessionEvent): Promise<void> {
@@ -344,7 +334,6 @@ async function settleAnalysis(ctx: PluginContext, store: AnalysisStore, job: Ana
   await ctx.agents.sessions.close(job.sessionId, analysis.companyId).catch((error) => {
     ctx.logger.warn("arbitration analysis session did not close", { analysisId: analysis.id, error: errorText(error) });
   });
-  announce(ctx, analysis, "done");
 }
 
 function analysisEventHandler(ctx: PluginContext, store: AnalysisStore, job: AnalysisJob) {
@@ -455,7 +444,6 @@ async function startAnalysis(
   try {
     const { sessionId, runId } = await sendToAnalyst(ctx, stores.analyses, analysis, agent.name, prompt, reusableSession(previous[0], agent.id));
     await stores.analyses.attachRun(analysis.id, sessionId, runId);
-    announce(ctx, analysis, "running");
     return { analysisId: analysis.id, runId };
   } catch (error) {
     await failAnalysis(ctx, stores.analyses, analysis, `Paperclip didn't start the analyst's run: ${errorText(error)}`, null);

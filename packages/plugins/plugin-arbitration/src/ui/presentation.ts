@@ -139,6 +139,9 @@ export function snapshotLabel(snapshot: RecordSnapshot): string {
   return parts.join(", ");
 }
 
+/** How often the record page reloads while an analysis of the record runs: Paperclip serves no plugin streams here. */
+export const ANALYSIS_REFRESH_MS = 10_000;
+
 export function analysisBadgeLabel(badge: AnalysisBadge): { label: string; status: StatusBadgeVariant } {
   return badge === "current" ? { label: "Analysis", status: "info" } : { label: "Analysis (superseded)", status: "pending" };
 }
