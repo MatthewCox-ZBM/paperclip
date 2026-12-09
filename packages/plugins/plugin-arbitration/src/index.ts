@@ -1,4 +1,4 @@
-export { default as manifest } from "./manifest.js";
+export { default as manifest, ANALYST_EFFORT, ANALYST_MODEL, ANALYST_TIMEOUT_SEC } from "./manifest.js";
 export * from "./constants.js";
 export * from "./contract.js";
 export * from "./records.js";

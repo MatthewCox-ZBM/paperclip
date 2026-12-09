@@ -1,19 +1,31 @@
+import { readFileSync } from "node:fs";
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { PAGE_ROUTE, PLUGIN_ID } from "./constants.js";
+import { ANALYST_AGENT_KEY, CONFIG_KEYS, PAGE_ROUTE, PLUGIN_ID } from "./constants.js";
+
+export const ANALYST_MODEL = "claude-opus-5-5";
+export const ANALYST_EFFORT = "xhigh";
+export const ANALYST_TIMEOUT_SEC = 1500;
+
+const ANALYST_INSTRUCTIONS = readFileSync(new URL("../agents/analyst/AGENTS.md", import.meta.url), "utf8");
 
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.2.0",
+  version: "0.3.0",
   displayName: "Arbitration",
-  description: "Lists the decisions your agents made, per project, from the Arbitration labels your team's tooling writes on issues, shows each decision's full exchange, and records your review of it: approved or flagged, with an optional note.",
+  description: "Lists the decisions your agents made, per project, from the Arbitration labels your team's tooling writes on issues, shows each decision's full exchange, records your review of it (approved or flagged, with an optional note), and on request has its own analyst agent post a synopsis of a decision on the decision's issue without waking any agent.",
   author: "Paperclip contributors",
   categories: ["ui"],
   capabilities: [
     "issues.read",
     "issue.comments.read",
+    "issue.comments.create",
     "projects.read",
     "agents.read",
+    "agents.managed",
+    "agent.sessions.create",
+    "agent.sessions.send",
+    "agent.sessions.close",
     "activity.log.write",
     "database.namespace.migrate",
     "database.namespace.read",
@@ -25,11 +37,44 @@ const manifest: PaperclipPluginManifestV1 = {
     worker: "./dist/worker.js",
     ui: "./dist/ui",
   },
+  instanceConfigSchema: {
+    type: "object",
+    properties: {
+      [CONFIG_KEYS.analysisEnabled]: {
+        type: "boolean",
+        title: "Analysis enabled",
+        description: "Shows the Analyze button on decision records. Save these settings once for the company: the plugin posts an analysis after the click, and Paperclip allows that only for a company with saved settings.",
+        default: true,
+      },
+    },
+  },
   database: {
     namespaceSlug: "arbitration",
     migrationsDir: "migrations",
     coreReadTables: ["issues"],
   },
+  agents: [
+    {
+      agentKey: ANALYST_AGENT_KEY,
+      displayName: "Arbitration Analyst",
+      role: "researcher",
+      title: "Decision analyst",
+      icon: "search",
+      capabilities: "Reads one Arbitration decision's issue and comments and replies with a synopsis: the problem, each rejected proposal and why, and the approved proposal with its justification. Read only; the Arbitration plugin posts the synopsis.",
+      adapterType: "claude_local",
+      adapterConfig: {
+        model: ANALYST_MODEL,
+        effort: ANALYST_EFFORT,
+        timeoutSec: ANALYST_TIMEOUT_SEC,
+      },
+      status: "idle",
+      budgetMonthlyCents: 0,
+      instructions: {
+        entryFile: "AGENTS.md",
+        content: ANALYST_INSTRUCTIONS,
+      },
+    },
+  ],
   ui: {
     slots: [
       {

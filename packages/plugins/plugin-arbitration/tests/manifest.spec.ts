@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { pluginManifestV1Schema } from "@paperclipai/shared";
 import { PLUGIN_RESERVED_COMPANY_ROUTE_SEGMENTS } from "@paperclipai/shared/constants";
-import { PAGE_ROUTE } from "../src/constants.js";
+import { ANALYST_AGENT_KEY, CONFIG_KEYS, PAGE_ROUTE } from "../src/constants.js";
 import manifest from "../src/manifest.js";
 
 describe("manifest", () => {
@@ -15,6 +15,37 @@ describe("manifest", () => {
   it("claims a page route the host doesn't reserve or already serve", () => {
     expect(PLUGIN_RESERVED_COMPANY_ROUTE_SEGMENTS).not.toContain(PAGE_ROUTE);
     expect(PAGE_ROUTE).not.toBe("decisions");
+  });
+});
+
+describe("the analyst agent and the settings form", () => {
+  it("declares the analyst with the model, effort, timeout, status and budget the plan set", () => {
+    expect(manifest.capabilities).toEqual(expect.arrayContaining([
+      "issue.comments.create", "agents.managed", "agent.sessions.create", "agent.sessions.send", "agent.sessions.close",
+    ]));
+    expect(manifest.capabilities).not.toContain("issue.comments.create_human_attributed");
+    expect(manifest.agents).toHaveLength(1);
+    const [analyst] = manifest.agents!;
+    expect(analyst).toMatchObject({
+      agentKey: ANALYST_AGENT_KEY,
+      displayName: "Arbitration Analyst",
+      adapterType: "claude_local",
+      adapterConfig: { model: "claude-opus-5-5", effort: "xhigh", timeoutSec: 1500 },
+      status: "idle",
+      budgetMonthlyCents: 0,
+    });
+    expect(analyst.adapterPreference).toBeUndefined();
+    expect(analyst.instructions?.entryFile).toBe("AGENTS.md");
+    expect(analyst.instructions?.content).toMatch(/^# Arbitration Analyst\n/);
+    expect(analyst.instructions?.content).toContain("## 1. Problem encountered");
+    expect(analyst.instructions?.content).not.toContain("{{");
+  });
+
+  it("offers one boolean setting, on by default, with no format the host's validator would refuse", () => {
+    const schema = manifest.instanceConfigSchema as { properties: Record<string, Record<string, unknown>> };
+    expect(Object.keys(schema.properties)).toEqual([CONFIG_KEYS.analysisEnabled]);
+    expect(schema.properties[CONFIG_KEYS.analysisEnabled]).toMatchObject({ type: "boolean", default: true, title: "Analysis enabled" });
+    expect(JSON.stringify(schema)).not.toContain('"format"');
   });
 });
 

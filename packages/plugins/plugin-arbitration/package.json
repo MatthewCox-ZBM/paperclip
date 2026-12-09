@@ -1,7 +1,7 @@
 {
   "name": "@paperclipai/plugin-arbitration",
-  "version": "0.2.0",
-  "description": "Lists the decisions a team's agents made, per project, from the Arbitration labels on issues, and shows each decision's exchange for review",
+  "version": "0.3.0",
+  "description": "Lists the decisions a team's agents made, per project, from the Arbitration labels on issues, shows each decision's exchange for review, and posts an analyst agent's synopsis of a decision on request",
   "license": "MIT",
   "type": "module",
   "private": true,
