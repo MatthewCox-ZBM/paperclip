@@ -79,3 +79,29 @@ export function createPluginStreamBus(): PluginStreamBus {
     },
   };
 }
+
+const STREAM_NOTIFICATION_EVENT_TYPES: Readonly<Record<string, StreamEventType>> = {
+  "streams.open": "open",
+  "streams.emit": "message",
+  "streams.close": "close",
+};
+
+/**
+ * Build a worker's `onStreamNotification` callback: it publishes the worker's
+ * `streams.open`, `streams.emit` and `streams.close` notifications on the bus
+ * under the plugin's id, so SSE clients of the stream bridge route receive
+ * them. A notification without a channel or company is dropped.
+ */
+export function streamNotificationPublisher(
+  bus: PluginStreamBus,
+  pluginId: string,
+): (method: string, params: Record<string, unknown>) => void {
+  return (method, params) => {
+    const eventType = STREAM_NOTIFICATION_EVENT_TYPES[method];
+    const channel = typeof params.channel === "string" ? params.channel : "";
+    const companyId = typeof params.companyId === "string" ? params.companyId : "";
+    if (!eventType || !channel || !companyId) return;
+    const event = eventType === "message" ? params.event : { channel };
+    bus.publish(pluginId, channel, companyId, event, eventType);
+  };
+}
