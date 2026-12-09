@@ -710,7 +710,9 @@ describe("LLM Wiki plugin scaffold", () => {
     ]);
     expect(manifest.agents?.[0]?.agentKey).toBe("wiki-maintainer");
     expect(manifest.agents?.[0]?.adapterType).toBe("claude_local");
+    expect(manifest.agents?.[0]?.runner).toBe("legacy");
     expect(manifest.agents?.[0]?.adapterConfig).toMatchObject({
+      engine: "cli",
       dangerouslySkipPermissions: false,
       dangerouslyBypassApprovalsAndSandbox: false,
       sandbox: true,

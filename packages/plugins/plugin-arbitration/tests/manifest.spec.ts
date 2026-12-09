@@ -19,7 +19,7 @@ describe("manifest", () => {
 });
 
 describe("the analyst agent and the settings form", () => {
-  it("declares the analyst with the model, effort, timeout, status and budget the plan set", () => {
+  it("declares the analyst with the model, effort, timeout, status, budget, runner and engine the plans set", () => {
     expect(manifest.capabilities).toEqual(expect.arrayContaining([
       "issue.comments.create", "agents.managed", "agent.sessions.create", "agent.sessions.send", "agent.sessions.close",
     ]));
@@ -30,11 +30,13 @@ describe("the analyst agent and the settings form", () => {
       agentKey: ANALYST_AGENT_KEY,
       displayName: "Arbitration Analyst",
       adapterType: "claude_local",
-      adapterConfig: { model: "claude-opus-5-5", effort: "xhigh", timeoutSec: 1500 },
+      runner: "legacy",
+      adapterConfig: { engine: "cli", model: "claude-opus-5-5", effort: "xhigh", timeoutSec: 1500 },
       status: "idle",
       budgetMonthlyCents: 0,
     });
     expect(analyst.adapterPreference).toBeUndefined();
+    expect(analyst.adapterConfig).not.toHaveProperty("command");
     expect(analyst.instructions?.entryFile).toBe("AGENTS.md");
     expect(analyst.instructions?.content).toMatch(/^# Arbitration Analyst\n/);
     expect(analyst.instructions?.content).toContain("## 1. Problem encountered");

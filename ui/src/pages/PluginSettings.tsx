@@ -167,6 +167,7 @@ export function PluginSettings() {
         : "secondary";
   const pluginDescription = plugin.manifestJson.description || "No description provided.";
   const pluginCapabilities = plugin.manifestJson.capabilities ?? [];
+  const managedAgentDeclarations = plugin.manifestJson.agents ?? [];
   const environmentDrivers = plugin.manifestJson.environmentDrivers ?? [];
   const localFolderDeclarations = plugin.manifestJson.localFolders ?? [];
   // A plugin local folder is an absolute path on the execution host. Under the
@@ -591,6 +592,36 @@ export function PluginSettings() {
                   )}
                 </CardContent>
               </Card>
+
+              {managedAgentDeclarations.length > 0 ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base flex items-center gap-1.5">
+                      <Cpu className="h-4 w-4" />
+                      Managed agents
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <ul className="space-y-2 text-sm text-muted-foreground">
+                      {managedAgentDeclarations.map((declaration) => {
+                        const engine = declaration.adapterConfig?.engine;
+                        return (
+                          <li key={declaration.agentKey} className="rounded-md bg-muted/40 px-2.5 py-2 text-xs text-foreground/85">
+                            <div className="font-medium">{declaration.displayName}</div>
+                            <div className="font-mono">
+                              {[
+                                `adapter: ${declaration.adapterType ?? "process"}`,
+                                `runner: ${declaration.runner ?? "automatic"}`,
+                                ...(typeof engine === "string" ? [`engine: ${engine}`] : []),
+                              ].join(" · ")}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </CardContent>
+                </Card>
+              ) : null}
             </div>
           </div>
         </TabsContent>

@@ -494,6 +494,7 @@ export function pluginManagedAgentService(
     const initialStatus = requiresApproval ? "pending_approval" : declaration.status ?? "idle";
     let created = await agentSvcLifecycle.requestHire(companyId, {
       ...declarationPatch(declaration, { adapterType }),
+      runner: declaration.runner,
       status: initialStatus,
       pauseReason: initialStatus === "paused" ? managedAgentPauseReason(options.pluginKey) : null,
       pausedAt: initialStatus === "paused" ? new Date() : null,
@@ -663,7 +664,7 @@ export function pluginManagedAgentService(
         adapterType: retainedNative ? reconciled.agent.adapterType : adapterType,
         adapterConfig: resetAdapterConfig,
         defaultEnvironmentId: reconciled.agent.defaultEnvironmentId,
-        runner: sameCodexHarness ? agentRunner(reconciled.agent.adapterType) : undefined,
+        runner: declaration.runner ?? (sameCodexHarness ? agentRunner(reconciled.agent.adapterType) : undefined),
       });
       // Reset content through the canonical CAS path before changing defaults.
       // A conflict must leave the existing adapter configuration untouched.

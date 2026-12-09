@@ -1861,6 +1861,17 @@ export const PLUGIN_STATE_SCOPE_KINDS = [
 ] as const;
 export type PluginStateScopeKind = (typeof PLUGIN_STATE_SCOPE_KINDS)[number];
 
+/**
+ * Runner choices a plugin's managed-agent declaration may request. Omitting
+ * `runner` keeps the instance's automatic selection.
+ */
+export const PLUGIN_MANAGED_AGENT_RUNNERS = ["legacy"] as const;
+export type PluginManagedAgentRunner = (typeof PLUGIN_MANAGED_AGENT_RUNNERS)[number];
+
+/** Execution engines a managed-agent declaration may set in `adapterConfig.engine`. */
+export const PLUGIN_MANAGED_AGENT_ENGINES = ["acp", "cli"] as const;
+export type PluginManagedAgentEngine = (typeof PLUGIN_MANAGED_AGENT_ENGINES)[number];
+
 /** Statuses for a plugin's scheduled job definition. */
 export const PLUGIN_JOB_STATUSES = [
   "active",

@@ -5,6 +5,8 @@ import { ANALYST_AGENT_KEY, CONFIG_KEYS, PAGE_ROUTE, PLUGIN_ID } from "./constan
 export const ANALYST_MODEL = "claude-opus-5-5";
 export const ANALYST_EFFORT = "xhigh";
 export const ANALYST_TIMEOUT_SEC = 1500;
+export const ANALYST_RUNNER = "legacy";
+export const ANALYST_ENGINE = "cli";
 
 const ANALYST_INSTRUCTIONS = readFileSync(new URL("../agents/analyst/AGENTS.md", import.meta.url), "utf8");
 
@@ -62,7 +64,9 @@ const manifest: PaperclipPluginManifestV1 = {
       icon: "search",
       capabilities: "Reads one Arbitration decision's issue and comments and replies with a synopsis: the problem, each rejected proposal and why, and the approved proposal with its justification. Read only; the Arbitration plugin posts the synopsis.",
       adapterType: "claude_local",
+      runner: ANALYST_RUNNER,
       adapterConfig: {
+        engine: ANALYST_ENGINE,
         model: ANALYST_MODEL,
         effort: ANALYST_EFFORT,
         timeoutSec: ANALYST_TIMEOUT_SEC,
