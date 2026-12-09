@@ -1,4 +1,4 @@
-import type { PluginDatabaseClient } from "@paperclipai/plugin-sdk";
+import type { Agent, PluginDatabaseClient } from "@paperclipai/plugin-sdk";
 import { oneOf, type DecisionState } from "./contract.js";
 import { iso, snapshotMatches, type ExchangeEntry, type RecordRow, type RecordSnapshot } from "./records.js";
 
@@ -10,6 +10,8 @@ export const ANALYSIS_HISTORY_MAX_CHARS = 300_000;
 export const ANALYSIS_LISTEN_WINDOW_MS = 30 * 60 * 1000;
 export const ANALYSIS_STALE_AFTER_MS = ANALYSIS_LISTEN_WINDOW_MS + 2 * 60 * 1000;
 export const OPEN_DECISION_STATES: readonly DecisionState[] = ["proposed", "rejected", "reserved", "developer"];
+/** Paperclip stores an agent on the Paperclip Runner with this adapter type. */
+export const PAPERCLIP_RUNNER_ADAPTER = "paperclip_runner";
 export const REPLY_HEADINGS = ["## 1. Problem encountered", "## 2. Rejected proposals", "## 3. Approved proposal"] as const;
 export const SCOPE_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 4000];
 /** Paperclip creates every agent paused in one of these lifecycle states, then readies it moments later. */
@@ -307,6 +309,28 @@ export async function withScopeRetry<T>(
 
 export function analystInSetup(agent: { lifecycleState?: string | null }): boolean {
   return typeof agent.lifecycleState === "string" && ANALYST_SETUP_STATES.includes(agent.lifecycleState);
+}
+
+function boardCommand(agentId: string, payload: Record<string, unknown>): string {
+  return `paperclipai agent update ${agentId} --payload-json '${JSON.stringify(payload)}'`;
+}
+
+/**
+ * Why the analyst can't take an analysis on its current runner or engine, with
+ * the board commands that fix it, or null when it can. Every analysis run has
+ * no issue, which the Paperclip Runner refuses; a `claude_local` analyst on any
+ * engine but `cli` runs the Claude Code bundled with Paperclip instead of the
+ * one installed on the server.
+ */
+export function analystLaneRefusal(agent: Pick<Agent, "id" | "name" | "adapterType" | "adapterConfig">): string | null {
+  const engineFix = boardCommand(agent.id, { adapterConfig: { engine: "cli" } });
+  if (agent.adapterType === PAPERCLIP_RUNNER_ADAPTER) {
+    return `${agent.name} runs on the Paperclip Runner, which refuses a run with no issue, and an analysis run has none. A board user can move it to the legacy runner and the CLI engine with two commands: ${boardCommand(agent.id, { runner: "legacy" })}, then ${engineFix}.`;
+  }
+  if (agent.adapterType !== "claude_local") return null;
+  const engine = typeof agent.adapterConfig?.engine === "string" ? agent.adapterConfig.engine.trim().toLowerCase() : "";
+  if (engine === "cli") return null;
+  return `${agent.name} would run on Claude Code's ACP engine, which uses the Claude Code bundled with Paperclip instead of the one installed on the server, and the bundled one has been too old for the analyst's model. A board user can switch it to the CLI engine: ${engineFix}.`;
 }
 
 /**

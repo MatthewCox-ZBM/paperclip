@@ -8,6 +8,7 @@ import {
   analysisCommentBody,
   analysisView,
   analystInSetup,
+  analystLaneRefusal,
   buildAnalysisMessage,
   checkReply,
   exchangeIndex,
@@ -281,5 +282,30 @@ describe("sqlAnalysisStore", () => {
     expect(await store.interruptRunning({ error: "restart", finishedAt: "2026-12-09T06:30:00.000Z", companyId: null, startedBefore: null })).toBe(1);
     expect((await store.listForIssue("company-1", THREE_PROPOSAL_ID))[0]).toMatchObject({ id: "an-3", status: "interrupted", error: "restart" });
     expect(db.statements.every((statement) => statement.includes("plugin_arbitration_test.decision_analyses"))).toBe(true);
+  });
+});
+
+describe("analystLaneRefusal", () => {
+  const base = { id: "91b19657-0000-4000-8000-000000000000", name: "Arbitration Analyst" };
+
+  it("refuses the Paperclip Runner, whatever its provider, with both board commands carrying the analyst's id", () => {
+    const refusal = analystLaneRefusal({ ...base, adapterType: "paperclip_runner", adapterConfig: { provider: "claude" } });
+    expect(refusal).toContain("runs on the Paperclip Runner, which refuses a run with no issue");
+    expect(refusal).toContain(`paperclipai agent update ${base.id} --payload-json '{"runner":"legacy"}'`);
+    expect(refusal).toContain(`paperclipai agent update ${base.id} --payload-json '{"adapterConfig":{"engine":"cli"}}'`);
+    expect(analystLaneRefusal({ ...base, adapterType: "paperclip_runner", adapterConfig: { provider: "codex" } })).toContain("Paperclip Runner");
+  });
+
+  it.each([{}, { engine: "acp" }, { engine: "" }, { engine: 1 }])("refuses claude_local on the ACP engine (adapter config %j) with the engine command", (adapterConfig) => {
+    const refusal = analystLaneRefusal({ ...base, adapterType: "claude_local", adapterConfig });
+    expect(refusal).toContain("Claude Code's ACP engine");
+    expect(refusal).toContain(`paperclipai agent update ${base.id} --payload-json '{"adapterConfig":{"engine":"cli"}}'`);
+    expect(refusal).not.toContain('"runner"');
+  });
+
+  it("allows claude_local on the CLI engine with or without a command, and a harness it doesn't guard", () => {
+    expect(analystLaneRefusal({ ...base, adapterType: "claude_local", adapterConfig: { engine: "cli" } })).toBeNull();
+    expect(analystLaneRefusal({ ...base, adapterType: "claude_local", adapterConfig: { engine: " CLI ", command: "/opt/claude/bin/claude" } })).toBeNull();
+    expect(analystLaneRefusal({ ...base, adapterType: "codex_local", adapterConfig: {} })).toBeNull();
   });
 });

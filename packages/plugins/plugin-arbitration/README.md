@@ -115,8 +115,9 @@ analysis (a new proposal, an answer, an overrule), so it can be run again.
    reads the analysis in its thread; the plugin refuses an unconfirmed request too.
 2. The plugin creates the analyst for the company the first time (a plugin-managed agent, `claude_local`, model
    `claude-opus-5-5`, effort `xhigh`, run timeout 1,500 seconds, no monthly budget, its instructions in
-   `agents/analyst/AGENTS.md`). Paperclip's runner choice for new agents can store it as `paperclip_runner` instead,
-   keeping the model and effort. Paperclip creates every agent paused while it prepares it, so the first click waits
+   `agents/analyst/AGENTS.md`). The manifest asks for the legacy runner and Claude Code's CLI engine
+   (`runner: "legacy"`, `adapterConfig.engine: "cli"`); see **The analyst's runner and engine**. Paperclip creates
+   every agent paused while it prepares it, so the first click waits
    up to eight seconds for that to finish. The plugin then opens an agent session with the analyst and sends one
    message: the decision's labels and an index of its exchange, one line per entry with the comment id and the step
    the plugin read from its labels. The analyst reads the full text itself through Paperclip's API. The click returns
@@ -129,6 +130,21 @@ analysis (a new proposal, an answer, an overrule), so it can be run again.
 One analysis runs per decision at a time. An analysis can be run again at any time; after a failure, **Analyze**
 sends to the failed analysis's session, so it joins a retry Paperclip started for that run, if one is still pending
 or running.
+
+### The analyst's runner and engine
+
+Every analysis run has no issue. The Paperclip Runner refuses such a run (`paperclip_runner_task_required`), and a
+`claude_local` agent on any engine but `cli` runs the Claude Code bundled with Paperclip, which has been too old for
+`claude-opus-5-5` (`claude_cli_version_incompatible`). So before it starts an analysis the plugin reads the analyst and
+refuses while:
+
+- its adapter type is `paperclip_runner`: the refusal gives the two board commands,
+  `paperclipai agent update <analyst id> --payload-json '{"runner":"legacy"}'`, then
+  `paperclipai agent update <analyst id> --payload-json '{"adapterConfig":{"engine":"cli"}}'`;
+- it is `claude_local` with an `adapterConfig.engine` other than `cli`: the refusal gives the second command.
+
+The page shows the refusal beside **Analyze**, with the analyst's id filled in. With `engine: "cli"` and no `command`,
+the adapter runs the `claude` on the Paperclip server's `PATH`; a board user may set `command` to another one.
 
 ### Limits
 

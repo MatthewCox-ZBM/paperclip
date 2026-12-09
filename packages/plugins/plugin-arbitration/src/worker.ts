@@ -15,6 +15,7 @@ import {
   INTERRUPTED_BY_TIMEOUT,
   analysisCommentBody,
   analystInSetup,
+  analystLaneRefusal,
   analysisView,
   buildAnalysisMessage,
   checkReply,
@@ -117,13 +118,17 @@ function settingsRefusal(companyId: string): string | null {
   return enabled ? null : "Analysis is switched off in the Arbitration plugin's settings.";
 }
 
-function analystRefusal(agent: Agent | null): string | null {
-  if (!agent) return null;
+function analystStatusRefusal(agent: Agent): string | null {
   if (analystInSetup(agent)) return `Paperclip is still setting up ${agent.name}. Try again in a minute.`;
   if (!UNAVAILABLE_ANALYST_STATUSES.has(agent.status)) return null;
   if (agent.status === "pending_approval") return `${agent.name} is waiting for a board user's approval.`;
   if (agent.status === "terminated") return `${agent.name} is terminated.`;
   return `${agent.name} is paused${agent.pauseReason ? ` (${agent.pauseReason})` : ""}.`;
+}
+
+function analystRefusal(agent: Agent | null): string | null {
+  if (!agent) return null;
+  return analystStatusRefusal(agent) ?? analystLaneRefusal(agent);
 }
 
 async function listAllIssues(ctx: PluginContext, companyId: string): Promise<Issue[]> {

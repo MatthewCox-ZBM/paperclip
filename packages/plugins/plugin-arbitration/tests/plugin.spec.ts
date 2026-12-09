@@ -367,6 +367,42 @@ describe("analysis", () => {
     expect(db.analyses[0]).toMatchObject({ status: "failed", error: "Paperclip didn't start the analyst's run: Agent wakeup was skipped by heartbeat policy" });
   });
 
+  async function moveAnalyst(fields: Record<string, unknown>) {
+    const agent = (await harness.ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, COMPANY)).agent!;
+    harness.seed({ agents: [{ ...agent, ...fields }] });
+    return agent;
+  }
+
+  it("refuses a click while the analyst is on the Paperclip Runner, before any run, and gives both board commands with its id", async () => {
+    const create = vi.spyOn(harness.ctx.agents.sessions, "create");
+    const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
+    const agent = await moveAnalyst({ adapterType: "paperclip_runner", adapterConfig: { provider: "claude" } });
+    const runner = `paperclipai agent update ${agent.id} --payload-json '{"runner":"legacy"}'`;
+    const engine = `paperclipai agent update ${agent.id} --payload-json '{"adapterConfig":{"engine":"cli"}}'`;
+    await expect(analyze()).rejects.toThrow(runner);
+    expect(create).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(db.analyses).toHaveLength(0);
+    const view = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
+    expect(view.analysis?.availability.allowed).toBe(false);
+    expect(view.analysis?.availability.reason).toContain(runner);
+    expect(view.analysis?.availability.reason).toContain(engine);
+  });
+
+  it("refuses a click while a claude_local analyst would run on the ACP engine, naming the engine command", async () => {
+    const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
+    const agent = await moveAnalyst({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } });
+    await expect(analyze()).rejects.toThrow(`paperclipai agent update ${agent.id} --payload-json '{"adapterConfig":{"engine":"cli"}}'`);
+    expect(send).not.toHaveBeenCalled();
+    expect(db.analyses).toHaveLength(0);
+  });
+
+  it("starts a click's analysis on the CLI engine with the command a board user set", async () => {
+    await moveAnalyst({ adapterType: "claude_local", adapterConfig: { engine: "cli", command: "/opt/claude/bin/claude", model: "claude-opus-5-5" } });
+    const result = await analyze();
+    expect(db.analyses).toEqual([expect.objectContaining({ id: result.analysisId, status: "running" })]);
+  });
+
   it("marks every running analysis interrupted when the worker starts again", async () => {
     const result = await analyze();
     await plugin.definition.setup(harness.ctx);
