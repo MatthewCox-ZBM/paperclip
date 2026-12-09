@@ -7,16 +7,20 @@ import {
   useHostNavigation,
   usePluginAction,
   usePluginData,
+  usePluginStream,
   type HostNavigationLinkProps,
   type PluginPageProps,
   type PluginSidebarProps,
 } from "@paperclipai/plugin-sdk/ui";
-import { ACTION_KEYS, DATA_KEYS, PAGE_ROUTE } from "../manifest.js";
+import type { AnalysisBadge, AnalysisView } from "../analysis.js";
+import { ACTION_KEYS, DATA_KEYS, PAGE_ROUTE, analysisStreamChannel } from "../constants.js";
 import type { ExchangeEntry } from "../records.js";
 import type { DecisionReview, ReviewVerdict } from "../reviews.js";
-import type { ExchangeView, RecordsView, ReviewedRecord } from "../views.js";
+import type { AnalysisStreamEvent, ExchangeView, RecordsView, ReviewedRecord } from "../views.js";
 import {
   KIND_LABELS,
+  analysisBadgeLabel,
+  analysisFailureText,
   detailPath,
   formatTime,
   listPath,
@@ -24,7 +28,7 @@ import {
   outcome,
   readRoute,
   reviewBadge,
-  reviewedStateLabel,
+  snapshotLabel,
   stepLabel,
   type KindFilter,
   type ReviewFilter,
@@ -138,8 +142,15 @@ function RecordsList({ route }: { route: Route }) {
   );
 }
 
-function Entry({ entry, linkProps }: { entry: ExchangeEntry; linkProps: (path: string) => HostNavigationLinkProps }) {
+type LinkPropsFor = (path: string) => HostNavigationLinkProps;
+
+function runPath(agentId: string, runId: string): string {
+  return `/agents/${agentId}/runs/${runId}`;
+}
+
+function Entry({ entry, analysisBadge, linkProps }: { entry: ExchangeEntry; analysisBadge: AnalysisBadge | null; linkProps: LinkPropsFor }) {
   const step = stepLabel(entry);
+  const analysis = analysisBadge ? analysisBadgeLabel(analysisBadge) : null;
   const author = entry.authorType === "agent"
     ? entry.authorAgentName ?? `Agent ${entry.authorAgentId?.slice(0, 8) ?? ""}`
     : entry.authorType === "user" ? "Board user" : "System";
@@ -150,11 +161,12 @@ function Entry({ entry, linkProps }: { entry: ExchangeEntry; linkProps: (path: s
     >
       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {step ? <StatusBadge label={step} status={entry.step === "verdict" && entry.verdict === "decided" ? "ok" : "info"} /> : null}
+        {analysis ? <StatusBadge label={analysis.label} status={analysis.status} /> : null}
         <span className="font-medium text-foreground">{author}</span>
         <span>{formatTime(entry.at)}</span>
         {entry.source === "description" ? <span>Issue description</span> : null}
         {entry.runId && entry.authorAgentId ? (
-          <a className="underline" {...linkProps(`/agents/${entry.authorAgentId}/runs/${entry.runId}`)}>Run {entry.runId.slice(0, 8)}</a>
+          <a className="underline" {...linkProps(runPath(entry.authorAgentId, entry.runId))}>Run {entry.runId.slice(0, 8)}</a>
         ) : null}
       </div>
       {entry.deleted ? <Message>This comment was deleted.</Message> : <MarkdownBlock content={entry.body} />}
@@ -172,7 +184,7 @@ function ReviewHistory({ reviews }: { reviews: DecisionReview[] }) {
             <StatusBadge label={review.verdict === "approved" ? "Approved" : "Flagged"} status={review.verdict === "approved" ? "ok" : "error"} />
             <span className="font-medium text-foreground">{review.reviewerUserId}</span>
             <span>{formatTime(review.createdAt)}</span>
-            <span>Reviewed at: {reviewedStateLabel(review)}</span>
+            <span>Reviewed at: {snapshotLabel(review)}</span>
           </div>
           {review.note ? <div className="mt-1 whitespace-pre-wrap">{review.note}</div> : null}
         </li>
@@ -244,13 +256,123 @@ function ReviewPanel({ record, reviews, onSaved }: { record: ReviewedRecord; rev
   );
 }
 
+function AnalyzeControl({
+  issueId,
+  analysis,
+  onChange,
+  children,
+}: {
+  issueId: string;
+  analysis: AnalysisView;
+  onChange: () => void;
+  children: ReactNode;
+}) {
+  const analyze = usePluginAction(ACTION_KEYS.analyze);
+  const [confirming, setConfirming] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const { allowed, reason, needsConfirmation } = analysis.availability;
+  async function start(confirmOpen: boolean) {
+    setConfirming(false);
+    setStarting(true);
+    setFailure(null);
+    try {
+      await analyze({ issueId, confirmOpen });
+    } catch (cause) {
+      setFailure(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setStarting(false);
+      onChange();
+    }
+  }
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        {children}
+        <button
+          type="button"
+          className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50"
+          disabled={!allowed || starting}
+          onClick={() => (needsConfirmation ? setConfirming(true) : void start(false))}
+        >
+          {starting ? "Starting…" : "Analyze"}
+        </button>
+        {reason ? <span className="text-xs text-muted-foreground">{reason}</span> : null}
+      </div>
+      {confirming ? (
+        <div role="alertdialog" aria-label="Analyze an open decision" className="space-y-2 rounded-md border px-3 py-2 text-sm">
+          <div>This decision is still open. The Arbiter&apos;s next run on this issue will read the analysis in its thread. Analyze anyway?</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50" onClick={() => void start(true)}>
+              Analyze anyway
+            </button>
+            <button type="button" className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50" onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {failure ? <ErrorMessage message={failure} /> : null}
+    </div>
+  );
+}
+
+function AnalysisUpdates({ issueId, companyId, onEvent }: { issueId: string; companyId: string | null; onEvent: () => void }) {
+  const { lastEvent } = usePluginStream<AnalysisStreamEvent>(analysisStreamChannel(issueId), companyId ? { companyId } : undefined);
+  useEffect(() => {
+    if (lastEvent) onEvent();
+  }, [lastEvent]);
+  return null;
+}
+
+function AnalysisPanel({ analysis, entries, linkProps }: { analysis: AnalysisView; entries: ExchangeEntry[]; linkProps: LinkPropsFor }) {
+  const { latest, running, lastFailure } = analysis;
+  if (!latest && !running && !lastFailure) return null;
+  const comment = latest?.commentId ? entries.find((entry) => entry.id === latest.commentId) ?? null : null;
+  return (
+    <section className="space-y-3 rounded-md border px-3 py-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <h3 className="text-sm font-medium text-foreground">Analysis</h3>
+        {latest ? <span>Of: {snapshotLabel(latest)}</span> : null}
+        {latest ? <span>{formatTime(latest.finishedAt)}</span> : null}
+        {latest?.runId ? <a className="underline" {...linkProps(runPath(latest.agentId, latest.runId))}>Run {latest.runId.slice(0, 8)}</a> : null}
+      </div>
+      {running ? (
+        <div className="text-sm text-muted-foreground">
+          Analyzing…{" "}
+          {running.runId ? <a className="underline" {...linkProps(runPath(running.agentId, running.runId))}>Run {running.runId.slice(0, 8)}</a> : null}
+        </div>
+      ) : null}
+      {lastFailure ? <ErrorMessage message={analysisFailureText(lastFailure)} /> : null}
+      {latest && analysis.outOfDate ? (
+        <Message>Analysis is out of date: the record changed after it. Analyze again for its current state.</Message>
+      ) : null}
+      {latest ? (
+        comment && !comment.deleted ? <MarkdownBlock content={comment.body} /> : <Message>The analysis comment is no longer on the issue.</Message>
+      ) : null}
+    </section>
+  );
+}
+
 function ExchangeDetail({ route }: { route: Route }) {
   const navigation = useHostNavigation();
+  const host = useHostContext();
   const params: Record<string, unknown> = { issueId: route.issueId };
   if (route.comment) params.comment = route.comment;
   const { data, loading, error, refresh } = usePluginData<ExchangeView>(DATA_KEYS.exchange, params);
   const record = data?.record ?? null;
+  const analysis = data?.analysis ?? null;
   const result = record ? outcome(record) : null;
+  const recordLinks = record ? (
+    <>
+      <a className="underline" {...navigation.linkProps(`/issues/${record.identifier ?? record.issueId}`)}>Open the issue</a>
+      {record.subjectIssue ? (
+        <a className="underline" {...navigation.linkProps(`/issues/${record.subjectIssue}`)}>
+          Open the subject {record.subject.join(", ") || record.subjectIssue}
+        </a>
+      ) : null}
+    </>
+  ) : null;
   const focusId = data?.entries.find((entry) => entry.focus)?.id ?? null;
   useEffect(() => {
     if (focusId) document.getElementById(`entry-${focusId}`)?.scrollIntoView({ block: "center" });
@@ -269,21 +391,27 @@ function ExchangeDetail({ route }: { route: Route }) {
             <span className="text-muted-foreground">Issue {record.issueStatus.replace(/_/g, " ")}</span>
             <span className="text-muted-foreground">Project: {data?.projectName ?? "none"}</span>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <a className="underline" {...navigation.linkProps(`/issues/${record.identifier ?? record.issueId}`)}>Open the issue</a>
-            {record.subjectIssue ? (
-              <a className="underline" {...navigation.linkProps(`/issues/${record.subjectIssue}`)}>
-                Open the subject {record.subject.join(", ") || record.subjectIssue}
-              </a>
-            ) : null}
-          </div>
+          {analysis ? (
+            <AnalyzeControl issueId={record.issueId} analysis={analysis} onChange={() => refresh()}>
+              {recordLinks}
+            </AnalyzeControl>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2 text-sm">{recordLinks}</div>
+          )}
         </div>
       ) : null}
+      {record && analysis ? <AnalysisUpdates issueId={record.issueId} companyId={host.companyId ?? null} onEvent={() => refresh()} /> : null}
+      {analysis ? <AnalysisPanel analysis={analysis} entries={data?.entries ?? []} linkProps={(path) => navigation.linkProps(path)} /> : null}
       {record ? <ReviewPanel record={record} reviews={data?.reviews ?? []} onSaved={() => refresh()} /> : null}
       {data ? (
         <div className="space-y-2">
           {data.entries.map((entry) => (
-            <Entry key={entry.id} entry={entry} linkProps={(path) => navigation.linkProps(path)} />
+            <Entry
+              key={entry.id}
+              entry={entry}
+              analysisBadge={analysis?.badges[entry.id] ?? null}
+              linkProps={(path) => navigation.linkProps(path)}
+            />
           ))}
         </div>
       ) : null}

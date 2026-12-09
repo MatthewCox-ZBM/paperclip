@@ -1,8 +1,9 @@
 import type { StatusBadgeVariant } from "@paperclipai/plugin-sdk/ui";
-import { PAGE_ROUTE } from "../manifest.js";
+import type { AnalysisBadge, DecisionAnalysis } from "../analysis.js";
+import { PAGE_ROUTE } from "../constants.js";
 import type { RecordKind } from "../contract.js";
-import type { ExchangeEntry, RecordRow } from "../records.js";
-import type { DecisionReview, ReviewState, ReviewStatus } from "../reviews.js";
+import type { ExchangeEntry, RecordRow, RecordSnapshot } from "../records.js";
+import type { ReviewState, ReviewStatus } from "../reviews.js";
 
 export const KIND_LABELS: Record<RecordKind, string> = { decision: "Decision", audit: "Release audit", agreement: "Agreement" };
 export const KIND_FILTERS = ["all", "decision", "audit", "agreement"] as const;
@@ -131,9 +132,18 @@ export function reviewBadge(status: ReviewStatus): { label: string; status: Stat
   }
 }
 
-export function reviewedStateLabel(review: DecisionReview): string {
-  const parts = [review.recordState ?? "no state"];
-  if (review.recordOption) parts.push(`Option ${review.recordOption}`);
-  if (review.recordProposal !== null) parts.push(`proposal ${review.recordProposal}`);
+export function snapshotLabel(snapshot: RecordSnapshot): string {
+  const parts = [snapshot.recordState ?? "no state"];
+  if (snapshot.recordOption) parts.push(`Option ${snapshot.recordOption}`);
+  if (snapshot.recordProposal !== null) parts.push(`proposal ${snapshot.recordProposal}`);
   return parts.join(", ");
+}
+
+export function analysisBadgeLabel(badge: AnalysisBadge): { label: string; status: StatusBadgeVariant } {
+  return badge === "current" ? { label: "Analysis", status: "info" } : { label: "Analysis (superseded)", status: "pending" };
+}
+
+export function analysisFailureText(analysis: Pick<DecisionAnalysis, "status" | "error">): string {
+  const what = analysis.status === "interrupted" ? "was interrupted" : "failed";
+  return `The last analysis ${what}: ${analysis.error ?? "no reason recorded"}`;
 }

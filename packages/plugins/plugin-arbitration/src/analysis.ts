@@ -1,0 +1,386 @@
+import type { PluginDatabaseClient } from "@paperclipai/plugin-sdk";
+import { oneOf, type DecisionState } from "./contract.js";
+import { iso, snapshotMatches, type ExchangeEntry, type RecordRow, type RecordSnapshot } from "./records.js";
+
+export const ANALYSIS_STATUSES = ["running", "done", "failed", "interrupted"] as const;
+export type AnalysisStatus = (typeof ANALYSIS_STATUSES)[number];
+export const ANALYSIS_ACTIVITY_ACTION = "arbitration.decision_analyzed";
+export const ANALYSIS_MESSAGE_MAX_CHARS = 12_000;
+export const ANALYSIS_HISTORY_MAX_CHARS = 300_000;
+export const ANALYSIS_LISTEN_WINDOW_MS = 30 * 60 * 1000;
+export const ANALYSIS_STALE_AFTER_MS = ANALYSIS_LISTEN_WINDOW_MS + 2 * 60 * 1000;
+export const OPEN_DECISION_STATES: readonly DecisionState[] = ["proposed", "rejected", "reserved", "developer"];
+export const REPLY_HEADINGS = ["## 1. Problem encountered", "## 2. Rejected proposals", "## 3. Approved proposal"] as const;
+export const SCOPE_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 4000];
+export const INTERRUPTED_BY_RESTART = "The plugin's worker restarted while the analysis ran, so the analyst's reply can't reach the plugin. Analyze again.";
+export const INTERRUPTED_BY_TIMEOUT = "No reply reached the plugin within Paperclip's 30-minute listening window. Analyze again.";
+
+export interface DecisionAnalysis extends RecordSnapshot {
+  id: string;
+  companyId: string;
+  issueId: string;
+  status: AnalysisStatus;
+  agentId: string;
+  sessionId: string | null;
+  runId: string | null;
+  commentId: string | null;
+  error: string | null;
+  requestedByUserId: string;
+  createdAt: string | null;
+  finishedAt: string | null;
+}
+
+export type AnalysisBadge = "current" | "superseded";
+
+export interface AnalysisAvailability {
+  allowed: boolean;
+  reason: string | null;
+  needsConfirmation: boolean;
+}
+
+export interface AnalystSummary {
+  id: string;
+  name: string;
+  status: string;
+}
+
+export interface AnalysisView {
+  analyses: DecisionAnalysis[];
+  latest: DecisionAnalysis | null;
+  running: DecisionAnalysis | null;
+  lastFailure: DecisionAnalysis | null;
+  outOfDate: boolean;
+  badges: Record<string, AnalysisBadge>;
+  analyst: AnalystSummary | null;
+  availability: AnalysisAvailability;
+}
+
+export type ReplyCheck = { ok: true; synopsis: string } | { ok: false; reason: string };
+
+export interface AnalysisFinish {
+  status: Exclude<AnalysisStatus, "running">;
+  runId?: string | null;
+  commentId?: string | null;
+  error?: string | null;
+  finishedAt: string;
+}
+
+export interface AnalysisInterrupt {
+  error: string;
+  finishedAt: string;
+  companyId: string | null;
+  startedBefore: string | null;
+}
+
+export interface AnalysisStore {
+  listForIssue(companyId: string, issueId: string): Promise<DecisionAnalysis[]>;
+  startRunning(analysis: DecisionAnalysis): Promise<boolean>;
+  attachRun(id: string, sessionId: string, runId: string): Promise<void>;
+  finish(id: string, finish: AnalysisFinish): Promise<boolean>;
+  interruptRunning(input: AnalysisInterrupt): Promise<number>;
+}
+
+export function needsConfirmation(state: string | null): boolean {
+  return (OPEN_DECISION_STATES as readonly string[]).includes(state ?? "");
+}
+
+export function isStale(analysis: Pick<DecisionAnalysis, "status" | "createdAt">, now: Date): boolean {
+  if (analysis.status !== "running" || !analysis.createdAt) return false;
+  return now.getTime() - new Date(analysis.createdAt).getTime() > ANALYSIS_STALE_AFTER_MS;
+}
+
+export function staleCutoff(now: Date): string {
+  return new Date(now.getTime() - ANALYSIS_STALE_AFTER_MS).toISOString();
+}
+
+export function effectiveAnalysis(analysis: DecisionAnalysis, now: Date): DecisionAnalysis {
+  if (!isStale(analysis, now)) return analysis;
+  return { ...analysis, status: "interrupted", error: INTERRUPTED_BY_TIMEOUT };
+}
+
+export function historySize(entries: readonly ExchangeEntry[]): number {
+  return entries.reduce((total, entry) => total + (entry.deleted ? 0 : entry.body.length), 0);
+}
+
+function minute(value: string | null): string {
+  return value ? `${value.slice(0, 16).replace("T", " ")} UTC` : "time unknown";
+}
+
+function authorName(entry: ExchangeEntry): string {
+  if (entry.authorType === "agent") return entry.authorAgentName ?? `agent ${entry.authorAgentId?.slice(0, 8) ?? ""}`.trim();
+  return entry.authorType === "user" ? "a board user" : "the system";
+}
+
+function verdictText(entry: ExchangeEntry): string {
+  if (entry.verdict === "decided") return `decided, Option ${entry.option ?? "?"}`;
+  if (entry.verdict === "reserved") return `reserved${entry.category ? ` (${entry.category})` : ""}`;
+  return entry.verdict ?? "no verdict label";
+}
+
+export function entryHeading(entry: ExchangeEntry, analysisCommentIds: ReadonlySet<string>): string {
+  if (analysisCommentIds.has(entry.id)) return "Earlier analysis (leave it out)";
+  if (entry.source === "description") return "Proposal 1 (the issue's description)";
+  const proposal = entry.proposal ?? "?";
+  switch (entry.step) {
+    case "proposal":
+      return `Proposal ${proposal}`;
+    case "verdict":
+      return `Verdict on proposal ${proposal}: ${verdictText(entry)}`;
+    case "progress":
+      return `Arbiter progress on proposal ${proposal}`;
+    case "developer":
+      return `Put to the developer (proposal ${proposal})`;
+    case "answered":
+      return `Developer's answer (proposal ${proposal})`;
+    case "overruled":
+      return `Developer overruled the verdict (proposal ${proposal})`;
+    case null:
+      return "Comment (no step label)";
+    default:
+      return `Comment (step ${entry.step})`;
+  }
+}
+
+export function exchangeIndex(entries: readonly ExchangeEntry[], analysisCommentIds: ReadonlySet<string>): string[] {
+  return entries
+    .filter((entry) => !entry.deleted)
+    .map((entry) => {
+      const id = entry.source === "description" ? "description" : entry.id;
+      return `- ${id}: ${entryHeading(entry, analysisCommentIds)} (${minute(entry.at)}, ${authorName(entry)})`;
+    });
+}
+
+export function buildAnalysisMessage(
+  record: RecordRow,
+  entries: readonly ExchangeEntry[],
+  analysisCommentIds: ReadonlySet<string>,
+): string {
+  const lines = [
+    "Analyze this Arbitration decision and reply with the synopsis your instructions describe.",
+    "",
+    "## Decision",
+    `- Issue: ${record.identifier ?? "(no identifier)"} (id ${record.issueId})`,
+    `- Title: ${record.title}`,
+    `- State: ${record.state ?? "no state label"}`,
+    `- Latest proposal: ${record.proposal ?? "unknown"}`,
+    `- Chosen option: ${record.option ?? "none"}`,
+    `- Subject items: ${record.subject.join(", ") || "none"}`,
+    "",
+    "## Read the full text",
+    `- The description (proposal 1): GET /api/issues/${record.issueId}`,
+    `- Every comment, oldest first: GET /api/issues/${record.issueId}/comments?order=asc`,
+    "- Match each comment to the index below by its id, and leave out the comments the index marks as an earlier analysis.",
+    "",
+    "## Exchange, oldest first",
+    ...exchangeIndex(entries, analysisCommentIds),
+  ];
+  const message = lines.join("\n");
+  if (message.length > ANALYSIS_MESSAGE_MAX_CHARS) {
+    throw new Error(
+      `This decision's index is ${message.length} characters, over the ${ANALYSIS_MESSAGE_MAX_CHARS} Paperclip passes to an agent: it has too many entries to analyze in one run`,
+    );
+  }
+  return message;
+}
+
+function headingLine(lines: readonly string[], heading: string, from: number): number {
+  for (let index = from; index < lines.length; index += 1) {
+    if (lines[index].trimEnd().startsWith(heading)) return index;
+  }
+  return -1;
+}
+
+export function checkReply(text: string | null): ReplyCheck {
+  const reply = (text ?? "").trim();
+  if (!reply) {
+    return { ok: false, reason: "The analyst's run ended without a reply Paperclip passes back as its final message, so nothing was posted." };
+  }
+  const lines = reply.split(/\r?\n/);
+  let from = 0;
+  let first = -1;
+  for (const heading of REPLY_HEADINGS) {
+    const at = headingLine(lines, heading, from);
+    if (at < 0) {
+      return { ok: false, reason: `The analyst's reply has no "${heading}" heading where the synopsis needs one, so nothing was posted.` };
+    }
+    if (first < 0) first = at;
+    from = at + 1;
+  }
+  return { ok: true, synopsis: lines.slice(first).join("\n").trim() };
+}
+
+const AGENT_MENTION_LINK = /\[([^\]]*)\]\(agent:\/\/[^)]*\)/gi;
+const BARE_AGENT_ADDRESS = /agent:\/\/[^\s)\]]*/gi;
+
+export function stripAgentMentions(text: string): string {
+  return text.replace(AGENT_MENTION_LINK, (_link, label: string) => label.replace(/^@/, "")).replace(BARE_AGENT_ADDRESS, "");
+}
+
+export function snapshotText(snapshot: RecordSnapshot): string {
+  const option = snapshot.recordOption;
+  switch (snapshot.recordState) {
+    case "decided":
+      return `decided, Option ${option ?? "?"}`;
+    case "overruled":
+      return `overruled, was Option ${option ?? "?"}`;
+    case null:
+      return "no state";
+    default:
+      return snapshot.recordState;
+  }
+}
+
+export function analysisCommentBody(input: {
+  snapshot: RecordSnapshot;
+  agentName: string;
+  runId: string;
+  synopsis: string;
+}): string {
+  const proposal = input.snapshot.recordProposal;
+  const subject = proposal === null ? "the decision" : `proposal ${proposal} of ${proposal}`;
+  const header = `**Decision analysis** of ${subject} (${snapshotText(input.snapshot)}), requested by a board user. ${input.agentName}, run ${input.runId.slice(0, 8)}.`;
+  return `${header}\n\n${stripAgentMentions(input.synopsis)}`;
+}
+
+export function analysisBadges(newestFirst: readonly DecisionAnalysis[]): Record<string, AnalysisBadge> {
+  const badges: Record<string, AnalysisBadge> = {};
+  let current = true;
+  for (const analysis of newestFirst) {
+    if (analysis.status !== "done" || !analysis.commentId) continue;
+    badges[analysis.commentId] = current ? "current" : "superseded";
+    current = false;
+  }
+  return badges;
+}
+
+export function analysisView(
+  record: Pick<RecordRow, "state" | "proposal" | "option">,
+  newestFirst: readonly DecisionAnalysis[],
+  analyst: AnalystSummary | null,
+  refusal: string | null,
+  now: Date,
+): AnalysisView {
+  const analyses = newestFirst.map((analysis) => effectiveAnalysis(analysis, now));
+  const latest = analyses.find((analysis) => analysis.status === "done") ?? null;
+  const running = analyses.find((analysis) => analysis.status === "running") ?? null;
+  const newest = analyses[0] ?? null;
+  const lastFailure = newest && (newest.status === "failed" || newest.status === "interrupted") ? newest : null;
+  const reason = refusal ?? (running ? "An analysis of this decision is running." : null);
+  return {
+    analyses,
+    latest,
+    running,
+    lastFailure,
+    outOfDate: latest !== null && !snapshotMatches(latest, record),
+    badges: analysisBadges(analyses),
+    analyst,
+    availability: { allowed: reason === null, reason, needsConfirmation: needsConfirmation(record.state) },
+  };
+}
+
+export function isScopeDenied(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /invocation scope/i.test(message);
+}
+
+export async function withScopeRetry<T>(
+  call: () => Promise<T>,
+  delaysMs: readonly number[] = SCOPE_RETRY_DELAYS_MS,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await call();
+    } catch (error) {
+      if (!isScopeDenied(error) || attempt >= delaysMs.length) throw error;
+      await sleep(delaysMs[attempt]);
+    }
+  }
+}
+
+interface AnalysisDbRow {
+  id: string;
+  company_id: string;
+  issue_id: string;
+  record_state: string | null;
+  record_proposal: number | null;
+  record_option: string | null;
+  status: string;
+  agent_id: string;
+  session_id: string | null;
+  run_id: string | null;
+  comment_id: string | null;
+  error: string | null;
+  requested_by_user_id: string;
+  created_at: string | Date | null;
+  finished_at: string | Date | null;
+}
+
+const ANALYSIS_COLUMNS = "id, company_id, issue_id, record_state, record_proposal, record_option, status, agent_id, session_id, run_id, comment_id, error, requested_by_user_id, created_at, finished_at";
+
+function fromDbRow(row: AnalysisDbRow): DecisionAnalysis {
+  return {
+    id: row.id,
+    companyId: row.company_id,
+    issueId: row.issue_id,
+    recordState: row.record_state,
+    recordProposal: row.record_proposal === null ? null : Number(row.record_proposal),
+    recordOption: row.record_option,
+    status: oneOf(ANALYSIS_STATUSES, row.status) ?? "failed",
+    agentId: row.agent_id,
+    sessionId: row.session_id,
+    runId: row.run_id,
+    commentId: row.comment_id,
+    error: row.error,
+    requestedByUserId: row.requested_by_user_id,
+    createdAt: iso(row.created_at),
+    finishedAt: iso(row.finished_at),
+  };
+}
+
+export function sqlAnalysisStore(db: PluginDatabaseClient): AnalysisStore {
+  const table = `${db.namespace}.decision_analyses`;
+  return {
+    async listForIssue(companyId, issueId) {
+      const rows = await db.query<AnalysisDbRow>(
+        `SELECT ${ANALYSIS_COLUMNS} FROM ${table} WHERE company_id = $1 AND issue_id = $2 ORDER BY created_at DESC, id DESC`,
+        [companyId, issueId],
+      );
+      return rows.map(fromDbRow);
+    },
+    async startRunning(analysis) {
+      const result = await db.execute(
+        `INSERT INTO ${table} (${ANALYSIS_COLUMNS}) SELECT $1::uuid, $2::uuid, $3::uuid, $4::text, $5::integer, $6::text, 'running', $7::uuid, NULL, NULL, NULL, NULL, $8::text, $9::timestamptz, NULL WHERE NOT EXISTS (SELECT 1 FROM ${table} WHERE issue_id = $3::uuid AND status = 'running')`,
+        [
+          analysis.id,
+          analysis.companyId,
+          analysis.issueId,
+          analysis.recordState,
+          analysis.recordProposal,
+          analysis.recordOption,
+          analysis.agentId,
+          analysis.requestedByUserId,
+          analysis.createdAt,
+        ],
+      );
+      return result.rowCount === 1;
+    },
+    async attachRun(id, sessionId, runId) {
+      await db.execute(`UPDATE ${table} SET session_id = $2, run_id = $3 WHERE id = $1`, [id, sessionId, runId]);
+    },
+    async finish(id, finish) {
+      const result = await db.execute(
+        `UPDATE ${table} SET status = $2, run_id = COALESCE($3::uuid, run_id), comment_id = $4::uuid, error = $5, finished_at = $6::timestamptz WHERE id = $1 AND status = 'running'`,
+        [id, finish.status, finish.runId ?? null, finish.commentId ?? null, finish.error ?? null, finish.finishedAt],
+      );
+      return result.rowCount === 1;
+    },
+    async interruptRunning(input) {
+      const result = await db.execute(
+        `UPDATE ${table} SET status = 'interrupted', error = $1, finished_at = $2::timestamptz WHERE status = 'running' AND ($3::uuid IS NULL OR company_id = $3::uuid) AND created_at < COALESCE($4::timestamptz, 'infinity'::timestamptz)`,
+        [input.error, input.finishedAt, input.companyId, input.startedBefore],
+      );
+      return result.rowCount;
+    },
+  };
+}

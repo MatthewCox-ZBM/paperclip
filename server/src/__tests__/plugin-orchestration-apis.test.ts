@@ -939,6 +939,45 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     expect(run).toMatchObject({ agentId, companyId, status: "queued" });
   });
 
+  it("creates an agent-attributed plugin comment that mentions the open issue's assignee without waking any agent", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const pluginAgentId = randomUUID();
+    await db.insert(agents).values({
+      id: pluginAgentId,
+      companyId,
+      name: "Arbitration Analyst",
+      role: "researcher",
+      status: "idle",
+      adapterType: "process",
+      adapterConfig: { command: "true" },
+      runtimeConfig: {},
+      permissions: {},
+    });
+    const issueId = randomUUID();
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Decision still open",
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: agentId,
+    });
+
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.arbitration", createEventBusStub());
+    const comment = await services.issues.createComment({
+      issueId,
+      companyId,
+      body: `**Decision analysis**\n\nAsk [@Engineer](agent://${agentId}) about it.`,
+      authorAgentId: pluginAgentId,
+    });
+
+    expect(comment).toMatchObject({ authorType: "agent", authorAgentId: pluginAgentId, authorUserId: null });
+    await expect(db.select().from(agentWakeupRequests)).resolves.toHaveLength(0);
+    await expect(db.select().from(heartbeatRuns)).resolves.toHaveLength(0);
+    const [stored] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(stored).toMatchObject({ status: "in_progress", assigneeAgentId: agentId });
+  });
+
   it("skips the assignee wakeup when the issue is cancelled concurrently with the comment being written", async () => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const humanUserId = randomUUID();

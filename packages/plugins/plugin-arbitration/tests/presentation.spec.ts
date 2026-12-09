@@ -6,7 +6,7 @@ import {
   outcome,
   readRoute,
   reviewBadge,
-  reviewedStateLabel,
+  snapshotLabel,
   stepLabel,
 } from "../src/ui/presentation.js";
 import { exchangeEntries, holderRecords, type RecordRow } from "../src/records.js";
@@ -77,7 +77,7 @@ describe("review presentation", () => {
     expect(reviewBadge({ state: "unreviewed", latest: null })).toEqual({ label: "Not reviewed", status: "pending" });
     expect(reviewBadge({ state: "changed", latest: null })).toEqual({ label: "Changed since review", status: "warning" });
     expect(reviewBadge({ state: "flagged", latest: null }).status).toBe("error");
-    expect(reviewedStateLabel({ recordState: "decided", recordOption: "A", recordProposal: 2 } as never)).toBe("decided, Option A, proposal 2");
-    expect(reviewedStateLabel({ recordState: null, recordOption: null, recordProposal: null } as never)).toBe("no state");
+    expect(snapshotLabel({ recordState: "decided", recordOption: "A", recordProposal: 2 } as never)).toBe("decided, Option A, proposal 2");
+    expect(snapshotLabel({ recordState: null, recordOption: null, recordProposal: null } as never)).toBe("no state");
   });
 });

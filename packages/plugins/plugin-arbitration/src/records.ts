@@ -77,6 +77,21 @@ export interface ExchangeEntry {
 
 export type ProjectFilter = { kind: "all" } | { kind: "none" } | { kind: "project"; projectId: string };
 
+/** A record's state, latest proposal and chosen option as a review or an analysis saw them. */
+export interface RecordSnapshot {
+  recordState: string | null;
+  recordProposal: number | null;
+  recordOption: string | null;
+}
+
+export function recordSnapshot(row: Pick<RecordRow, "state" | "proposal" | "option">): RecordSnapshot {
+  return { recordState: row.state, recordProposal: row.proposal, recordOption: row.option };
+}
+
+export function snapshotMatches(snapshot: RecordSnapshot, row: Pick<RecordRow, "state" | "proposal" | "option">): boolean {
+  return snapshot.recordState === row.state && snapshot.recordProposal === row.proposal && snapshot.recordOption === row.option;
+}
+
 export function iso(value: Date | string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   const date = value instanceof Date ? value : new Date(value);

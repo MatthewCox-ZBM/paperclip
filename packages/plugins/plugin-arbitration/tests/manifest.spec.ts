@@ -3,7 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { pluginManifestV1Schema } from "@paperclipai/shared";
 import { PLUGIN_RESERVED_COMPANY_ROUTE_SEGMENTS } from "@paperclipai/shared/constants";
-import manifest, { PAGE_ROUTE } from "../src/manifest.js";
+import { ANALYST_AGENT_KEY, CONFIG_KEYS, PAGE_ROUTE } from "../src/constants.js";
+import manifest from "../src/manifest.js";
 
 describe("manifest", () => {
   it("passes the host's manifest validation", () => {
@@ -17,18 +18,57 @@ describe("manifest", () => {
   });
 });
 
+describe("the analyst agent and the settings form", () => {
+  it("declares the analyst with the model, effort, timeout, status and budget the plan set", () => {
+    expect(manifest.capabilities).toEqual(expect.arrayContaining([
+      "issue.comments.create", "agents.managed", "agent.sessions.create", "agent.sessions.send", "agent.sessions.close",
+    ]));
+    expect(manifest.capabilities).not.toContain("issue.comments.create_human_attributed");
+    expect(manifest.agents).toHaveLength(1);
+    const [analyst] = manifest.agents!;
+    expect(analyst).toMatchObject({
+      agentKey: ANALYST_AGENT_KEY,
+      displayName: "Arbitration Analyst",
+      adapterType: "claude_local",
+      adapterConfig: { model: "claude-opus-5-5", effort: "xhigh", timeoutSec: 1500 },
+      status: "idle",
+      budgetMonthlyCents: 0,
+    });
+    expect(analyst.adapterPreference).toBeUndefined();
+    expect(analyst.instructions?.entryFile).toBe("AGENTS.md");
+    expect(analyst.instructions?.content).toMatch(/^# Arbitration Analyst\n/);
+    expect(analyst.instructions?.content).toContain("## 1. Problem encountered");
+    expect(analyst.instructions?.content).not.toContain("{{");
+  });
+
+  it("offers one boolean setting, on by default, with no format the host's validator would refuse", () => {
+    const schema = manifest.instanceConfigSchema as { properties: Record<string, Record<string, unknown>> };
+    expect(Object.keys(schema.properties)).toEqual([CONFIG_KEYS.analysisEnabled]);
+    expect(schema.properties[CONFIG_KEYS.analysisEnabled]).toMatchObject({ type: "boolean", default: true, title: "Analysis enabled" });
+    expect(JSON.stringify(schema)).not.toContain('"format"');
+  });
+});
+
 describe("database migrations", () => {
+  const hash = createHash("sha256").update(manifest.id).digest("hex").slice(0, 10);
+  const namespace = `plugin_${manifest.database!.namespaceSlug}_${hash}`;
+  const dir = new URL(`../${manifest.database!.migrationsDir}/`, import.meta.url);
+  const files = readdirSync(dir).filter((file) => file.endsWith(".sql")).sort();
+
   it("name only the namespace the host derives for this plugin", () => {
-    const hash = createHash("sha256").update(manifest.id).digest("hex").slice(0, 10);
-    const namespace = `plugin_${manifest.database!.namespaceSlug}_${hash}`;
-    const dir = new URL(`../${manifest.database!.migrationsDir}/`, import.meta.url);
-    const files = readdirSync(dir).filter((file) => file.endsWith(".sql"));
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
       const sql = readFileSync(new URL(file, dir), "utf8");
       const schemas = [...sql.matchAll(/\b([a-z_][a-z0-9_]*)\.[a-z_][a-z0-9_]*\b/g)].map((match) => match[1]);
       expect(schemas.filter((schema) => schema !== namespace && schema !== "public")).toEqual([]);
-      expect(sql).toContain(`${namespace}.decision_reviews`);
     }
+  });
+
+  it("create the reviews table, then the analyses table with at most one running analysis per issue", () => {
+    expect(files).toEqual(["001_decision_reviews.sql", "002_decision_analyses.sql"]);
+    expect(readFileSync(new URL(files[0], dir), "utf8")).toContain(`CREATE TABLE ${namespace}.decision_reviews`);
+    const analyses = readFileSync(new URL(files[1], dir), "utf8");
+    expect(analyses).toContain(`CREATE TABLE ${namespace}.decision_analyses`);
+    expect(analyses).toContain(`ON ${namespace}.decision_analyses (issue_id) WHERE status = 'running'`);
   });
 });

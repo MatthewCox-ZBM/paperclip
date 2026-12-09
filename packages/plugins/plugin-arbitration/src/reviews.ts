@@ -1,21 +1,18 @@
 import type { PluginDatabaseClient } from "@paperclipai/plugin-sdk";
 import { AGREEMENT_ID_LENGTH, oneOf, type RecordKind } from "./contract.js";
-import { iso, type RecordRow } from "./records.js";
+import { iso, snapshotMatches, type RecordRow, type RecordSnapshot } from "./records.js";
 
 export const REVIEW_VERDICTS = ["approved", "flagged"] as const;
 export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
 export const REVIEW_NOTE_MAX_LENGTH = 4000;
 export const REVIEW_ACTIVITY_ACTION = "arbitration.decision_reviewed";
 
-export interface DecisionReview {
+export interface DecisionReview extends RecordSnapshot {
   id: string;
   companyId: string;
   issueId: string;
   commentPrefix: string | null;
   recordKind: RecordKind;
-  recordState: string | null;
-  recordProposal: number | null;
-  recordOption: string | null;
   verdict: ReviewVerdict;
   note: string | null;
   reviewerUserId: string;
@@ -44,10 +41,6 @@ export interface ReviewStore {
 
 export function recordKey(issueId: string, commentPrefix: string | null): string {
   return `${issueId}:${commentPrefix ?? ""}`;
-}
-
-export function snapshotMatches(review: DecisionReview, row: Pick<RecordRow, "state" | "proposal" | "option">): boolean {
-  return review.recordState === row.state && review.recordProposal === row.proposal && review.recordOption === row.option;
 }
 
 export function reviewStatus(row: Pick<RecordRow, "state" | "proposal" | "option">, newestFirst: readonly DecisionReview[]): ReviewStatus {

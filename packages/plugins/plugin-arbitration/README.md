@@ -1,7 +1,8 @@
 # Arbitration
 
 A Paperclip plugin that lists the decisions a team's agents made, per project, and shows each decision's full exchange
-so a person can review it.
+so a person can review it. On request, its own analyst agent writes a synopsis of a decision and the plugin posts it on
+the decision's issue.
 
 A team's tooling marks its decisions with the KV labels of the **Arbitration label contract** below. The plugin reads
 only those labels and the issues' own fields. It never parses comment or description text, so it works for any team
@@ -91,14 +92,79 @@ A review is stored only in the plugin's own table, `decision_reviews` in the plu
 to the company's activity log as `arbitration.decision_reviewed` on the record's issue. Nothing on the issue changes
 and no agent is woken. A record's reviews go when its issue is deleted.
 
+## Analysis
+
+On a decision's page, **Analyze** asks the plugin's own agent, the **Arbitration Analyst**, for a synopsis of the
+decision in three parts:
+
+1. **Problem encountered**: what the decision had to settle;
+2. **Rejected proposals**: each rejected proposal, what it recommended and why the verdict rejected it;
+3. **Approved proposal**: the approved proposal and option, its approach, why it solves the problem and the
+   justification for the decision (or "No proposal has been approved yet" and the latest step).
+
+The plugin posts the synopsis as the newest comment on the decision's issue, under its own first line
+(`**Decision analysis** of proposal 3 of 3 (decided, Option A), requested by a board user. …`), and shows it in an
+**Analysis** panel above **Your review**. In the exchange the comment carries an **Analysis** badge; each earlier
+analysis keeps its comment, badged **Analysis (superseded)**. The panel says when the record changed after the
+analysis (a new proposal, an answer, an overrule), so it can be run again.
+
+### What a click does
+
+1. Only a board user can analyze; the plugin refuses an agent or the system. On a decision still open (`proposed`,
+   `rejected`, `reserved`, `developer`) the page first asks to confirm, because the Arbiter's next run on that issue
+   reads the analysis in its thread; the plugin refuses an unconfirmed request too.
+2. The plugin creates the analyst for the company the first time (a plugin-managed agent, `claude_local`, model
+   `claude-opus-5-5`, effort `xhigh`, run timeout 1,500 seconds, no monthly budget, its instructions in
+   `agents/analyst/AGENTS.md`), opens an agent session with it and sends one message: the decision's labels and an
+   index of its exchange, one line per entry with the comment id and the step the plugin read from its labels. The
+   analyst reads the full text itself through Paperclip's API. The click returns once the run starts.
+3. When the run ends, the plugin checks the reply has the three headings, removes any agent mention links, and posts
+   it with the analyst as the author. A comment a plugin posts as its own agent wakes no agent: not the issue's
+   assignee, not a mentioned agent. The analyst's run itself has no issue, so it locks and comments on nothing.
+4. The plugin logs `arbitration.decision_analyzed` to the company's activity log and closes the session.
+
+One analysis runs per decision at a time. An analysis can be run again at any time; after a failure, **Analyze**
+sends to the failed analysis's session, so it joins a retry Paperclip started for that run, if one is still pending
+or running.
+
+### Limits
+
+| Limit | Value | What the plugin does |
+| --- | --- | --- |
+| Message Paperclip passes to an agent | 12,000 characters (`MAX_AGENT_SESSION_MESSAGE_CHARS`, server `heartbeat/run-preparation.ts`) | Sends an index, not the text; refuses a decision whose index is longer. |
+| A decision's description and comments | 300,000 characters | Refuses a longer decision, so one click can't start an unbounded run. |
+| How long Paperclip delivers the run's events | 30 minutes from the send (`SESSION_EVENT_SUBSCRIPTION_TIMEOUT_MS`, server `plugin-host-services.ts`) | The analyst's run stops at 25 minutes. An analysis still running after 32 minutes shows as interrupted and can be run again. |
+| A worker restart | The run's reply can't reach the new worker | At start the worker marks every running analysis interrupted. |
+| No reply, or a reply without the three headings | Paperclip sends no reply text when the run's last message opens with a narration phrase | Marks the analysis failed and posts nothing. |
+| A call outside a click | The run's reply arrives outside any click, so posting is allowed only for a company with saved plugin settings | The page and the action refuse until the settings are saved once. |
+
+The analysis is kept in the plugin's table `decision_analyses` (the record as analysed, status `running`, `done`,
+`failed` or `interrupted`, the agent, session, run and comment, the error, who asked and when). It goes when its issue
+is deleted.
+
+### Settings
+
+**Plugins → Arbitration → Settings** has one switch, **Analysis enabled** (on by default). Save the settings once for
+each company that uses Analyze: the plugin posts the analysis after the click, outside any request, and Paperclip
+allows that only for a company with saved plugin settings.
+
+### Cost
+
+Each click is one run of the analyst on Claude Opus 5.5 at `xhigh` effort; Paperclip prices it like any agent run,
+under the analyst's name in the cost views. The analyst has no monthly budget. To cap its spend, set a budget on the
+analyst's own page: the plugin applies its manifest's settings only when it creates the analyst.
+
 ## Capabilities
 
-The plugin reads issues and writes nothing to them. It needs:
+The plugin reads issues and writes one kind of thing to them: the analysis comment. It needs:
 
 - `issues.read`, `issue.comments.read`, `projects.read`, `agents.read`: the records and their exchanges;
-- `database.namespace.migrate`, `database.namespace.read`, `database.namespace.write`: the reviews table
-  (`migrations/`), which may read the core `issues` table for its foreign key;
-- `activity.log.write`: one activity entry per review;
+- `issue.comments.create`: the analysis comment, posted as the analyst;
+- `agents.managed`: the Arbitration Analyst, created per company on first use;
+- `agent.sessions.create`, `agent.sessions.send`, `agent.sessions.close`: the analyst's session and its run;
+- `database.namespace.migrate`, `database.namespace.read`, `database.namespace.write`: the reviews and analyses
+  tables (`migrations/`), which may read the core `issues` table for their foreign keys;
+- `activity.log.write`: one activity entry per review and per analysis;
 - `ui.page.register`, `ui.sidebar.register`: the page and its sidebar link.
 
 Each page load lists the company's issues (500 per call) and reads the comments of agreement holders, so the page
@@ -112,8 +178,12 @@ paperclipai plugin install --local packages/plugins/plugin-arbitration
 ```
 
 The build bundles the worker, the manifest and the UI into `dist/`, so a path install runs under a packaged server
-without the workspace links. The host applies `migrations/*.sql` when the plugin is installed and before each worker
-start; each file runs once.
+without the workspace links. The manifest reads `agents/analyst/AGENTS.md` when it loads, so keep that folder beside
+`dist/`. The host applies `migrations/*.sql` when the plugin is installed and before each worker start; each file runs
+once.
+
+Upgrading from 0.2.0 adds capabilities, so the upgraded plugin waits for a board user to approve them. Then save the
+plugin's settings once for the company (see **Settings**).
 
 ## Test
 
