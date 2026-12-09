@@ -2,16 +2,20 @@ import type { StatusBadgeVariant } from "@paperclipai/plugin-sdk/ui";
 import { PAGE_ROUTE } from "../manifest.js";
 import type { RecordKind } from "../contract.js";
 import type { ExchangeEntry, RecordRow } from "../records.js";
+import type { DecisionReview, ReviewState, ReviewStatus } from "../reviews.js";
 
 export const KIND_LABELS: Record<RecordKind, string> = { decision: "Decision", audit: "Release audit", agreement: "Agreement" };
 export const KIND_FILTERS = ["all", "decision", "audit", "agreement"] as const;
 export type KindFilter = (typeof KIND_FILTERS)[number];
+export const REVIEW_FILTERS = ["all", "pending", "approved", "flagged"] as const;
+export type ReviewFilter = (typeof REVIEW_FILTERS)[number];
 
 export interface Route {
   issueId: string | null;
   comment: string | null;
   project: string;
   kind: KindFilter;
+  review: ReviewFilter;
 }
 
 export function readRoute(pathname: string, search: string): Route {
@@ -20,18 +24,21 @@ export function readRoute(pathname: string, search: string): Route {
   const rest = at >= 0 ? segments.slice(at + 1) : [];
   const query = new URLSearchParams(search);
   const kind = query.get("kind");
+  const review = query.get("review");
   return {
     issueId: rest[0] ?? null,
     comment: rest[1] ?? null,
     project: query.get("project") ?? "all",
     kind: (KIND_FILTERS as readonly string[]).includes(kind ?? "") ? (kind as KindFilter) : "all",
+    review: (REVIEW_FILTERS as readonly string[]).includes(review ?? "") ? (review as ReviewFilter) : "all",
   };
 }
 
-export function listPath(route: Pick<Route, "project" | "kind">): string {
+export function listPath(route: Pick<Route, "project" | "kind" | "review">): string {
   const query = new URLSearchParams();
   if (route.project !== "all") query.set("project", route.project);
   if (route.kind !== "all") query.set("kind", route.kind);
+  if (route.review !== "all") query.set("review", route.review);
   const text = query.toString();
   return `/${PAGE_ROUTE}${text ? `?${text}` : ""}`;
 }
@@ -103,4 +110,30 @@ export function stepLabel(entry: ExchangeEntry): string | null {
     default:
       return null;
   }
+}
+
+export function matchesReviewFilter(state: ReviewState, filter: ReviewFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "pending") return state === "unreviewed" || state === "changed";
+  return state === filter;
+}
+
+export function reviewBadge(status: ReviewStatus): { label: string; status: StatusBadgeVariant } {
+  switch (status.state) {
+    case "approved":
+      return { label: "Approved", status: "ok" };
+    case "flagged":
+      return { label: "Flagged", status: "error" };
+    case "changed":
+      return { label: "Changed since review", status: "warning" };
+    default:
+      return { label: "Not reviewed", status: "pending" };
+  }
+}
+
+export function reviewedStateLabel(review: DecisionReview): string {
+  const parts = [review.recordState ?? "no state"];
+  if (review.recordOption) parts.push(`Option ${review.recordOption}`);
+  if (review.recordProposal !== null) parts.push(`proposal ${review.recordProposal}`);
+  return parts.join(", ");
 }

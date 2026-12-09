@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { pluginManifestV1Schema } from "@paperclipai/shared";
 import { PLUGIN_RESERVED_COMPANY_ROUTE_SEGMENTS } from "@paperclipai/shared/constants";
@@ -12,5 +14,21 @@ describe("manifest", () => {
   it("claims a page route the host doesn't reserve or already serve", () => {
     expect(PLUGIN_RESERVED_COMPANY_ROUTE_SEGMENTS).not.toContain(PAGE_ROUTE);
     expect(PAGE_ROUTE).not.toBe("decisions");
+  });
+});
+
+describe("database migrations", () => {
+  it("name only the namespace the host derives for this plugin", () => {
+    const hash = createHash("sha256").update(manifest.id).digest("hex").slice(0, 10);
+    const namespace = `plugin_${manifest.database!.namespaceSlug}_${hash}`;
+    const dir = new URL(`../${manifest.database!.migrationsDir}/`, import.meta.url);
+    const files = readdirSync(dir).filter((file) => file.endsWith(".sql"));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const sql = readFileSync(new URL(file, dir), "utf8");
+      const schemas = [...sql.matchAll(/\b([a-z_][a-z0-9_]*)\.[a-z_][a-z0-9_]*\b/g)].map((match) => match[1]);
+      expect(schemas.filter((schema) => schema !== namespace && schema !== "public")).toEqual([]);
+      expect(sql).toContain(`${namespace}.decision_reviews`);
+    }
   });
 });

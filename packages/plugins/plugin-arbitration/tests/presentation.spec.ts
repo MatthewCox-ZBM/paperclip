@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { detailPath, listPath, outcome, readRoute, stepLabel } from "../src/ui/presentation.js";
+import {
+  detailPath,
+  listPath,
+  matchesReviewFilter,
+  outcome,
+  readRoute,
+  reviewBadge,
+  reviewedStateLabel,
+  stepLabel,
+} from "../src/ui/presentation.js";
 import { exchangeEntries, holderRecords, type RecordRow } from "../src/records.js";
 import { agreementComments, agreementIssue, auditIssue, decisionComments, decisionIssue, issue } from "./fixtures.js";
 
@@ -9,8 +18,8 @@ function decision(labels: Record<string, string>): RecordRow {
 
 describe("readRoute, listPath and detailPath", () => {
   it("reads the list and its filters", () => {
-    expect(readRoute("/HLA/arbitration", "?project=none&kind=audit")).toEqual({ issueId: null, comment: null, project: "none", kind: "audit" });
-    expect(readRoute("/HLA/arbitration", "?kind=bogus")).toMatchObject({ project: "all", kind: "all" });
+    expect(readRoute("/HLA/arbitration", "?project=none&kind=audit&review=pending")).toEqual({ issueId: null, comment: null, project: "none", kind: "audit", review: "pending" });
+    expect(readRoute("/HLA/arbitration", "?kind=bogus&review=bogus")).toMatchObject({ project: "all", kind: "all", review: "all" });
   });
 
   it("reads a record and an agreement's comment", () => {
@@ -19,11 +28,11 @@ describe("readRoute, listPath and detailPath", () => {
   });
 
   it("keeps the filters between the list and a record", () => {
-    const route = readRoute("/HLA/arbitration", "?project=p&kind=agreement");
-    expect(listPath(route)).toBe("/arbitration?project=p&kind=agreement");
-    expect(listPath({ project: "all", kind: "all" })).toBe("/arbitration");
+    const route = readRoute("/HLA/arbitration", "?project=p&kind=agreement&review=flagged");
+    expect(listPath(route)).toBe("/arbitration?project=p&kind=agreement&review=flagged");
+    expect(listPath({ project: "all", kind: "all", review: "all" })).toBe("/arbitration");
     const [row] = holderRecords(agreementIssue, agreementComments);
-    expect(detailPath(row, route)).toBe("/arbitration/i1/aaaaaaaa?project=p&kind=agreement");
+    expect(detailPath(row, route)).toBe("/arbitration/i1/aaaaaaaa?project=p&kind=agreement&review=flagged");
     expect(detailPath(holderRecords(decisionIssue, null)[0], readRoute("/HLA/arbitration", ""))).toBe("/arbitration/d1");
   });
 });
@@ -53,5 +62,22 @@ describe("stepLabel", () => {
     expect(entries.map(stepLabel)).toEqual(["Proposal 1", "Verdict: rejected", "Proposal 2", "Verdict: Option A"]);
     const agreement = exchangeEntries(agreementIssue, agreementComments, new Map(), null);
     expect(agreement.map(stepLabel)).toEqual([null, null, "Agreement with the reviewer (finding)", null]);
+  });
+});
+
+describe("review presentation", () => {
+  it("filters pending as not reviewed or changed", () => {
+    expect(["unreviewed", "changed", "approved", "flagged"].filter((state) => matchesReviewFilter(state as never, "pending"))).toEqual(["unreviewed", "changed"]);
+    expect(matchesReviewFilter("approved", "approved")).toBe(true);
+    expect(matchesReviewFilter("flagged", "approved")).toBe(false);
+    expect(matchesReviewFilter("changed", "all")).toBe(true);
+  });
+
+  it("names each review state and the state a review saw", () => {
+    expect(reviewBadge({ state: "unreviewed", latest: null })).toEqual({ label: "Not reviewed", status: "pending" });
+    expect(reviewBadge({ state: "changed", latest: null })).toEqual({ label: "Changed since review", status: "warning" });
+    expect(reviewBadge({ state: "flagged", latest: null }).status).toBe("error");
+    expect(reviewedStateLabel({ recordState: "decided", recordOption: "A", recordProposal: 2 } as never)).toBe("decided, Option A, proposal 2");
+    expect(reviewedStateLabel({ recordState: null, recordOption: null, recordProposal: null } as never)).toBe("no state");
   });
 });

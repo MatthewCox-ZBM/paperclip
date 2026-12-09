@@ -1,6 +1,13 @@
-import { definePlugin, runWorker, type Issue, type PluginContext } from "@paperclipai/plugin-sdk";
+import { randomUUID } from "node:crypto";
+import {
+  definePlugin,
+  runWorker,
+  type Issue,
+  type PluginContext,
+  type PluginPerformActionContext,
+} from "@paperclipai/plugin-sdk";
 import { AGREEMENT_ID_LENGTH } from "./contract.js";
-import { DATA_KEYS } from "./manifest.js";
+import { ACTION_KEYS, DATA_KEYS } from "./manifest.js";
 import {
   agentSummaries,
   exchangeEntries,
@@ -11,7 +18,17 @@ import {
   type ProjectFilter,
   type RecordRow,
 } from "./records.js";
-import type { ExchangeView, ProjectOption, RecordsView } from "./views.js";
+import {
+  REVIEW_ACTIVITY_ACTION,
+  groupReviews,
+  parseReviewInput,
+  recordKey,
+  reviewStatus,
+  sqlReviewStore,
+  type DecisionReview,
+  type ReviewStore,
+} from "./reviews.js";
+import type { ExchangeView, ProjectOption, RecordsView, ReviewResult, ReviewedRecord } from "./views.js";
 
 export const ISSUE_PAGE_SIZE = 500;
 
@@ -55,13 +72,18 @@ async function companyRecords(ctx: PluginContext, companyId: string): Promise<Re
   return sortRows(rows);
 }
 
-async function loadRecords(ctx: PluginContext, params: Record<string, unknown>): Promise<RecordsView> {
+function withReview(row: RecordRow, reviews: readonly DecisionReview[]): ReviewedRecord {
+  return { ...row, review: reviewStatus(row, reviews) };
+}
+
+async function loadRecords(ctx: PluginContext, store: ReviewStore, params: Record<string, unknown>): Promise<RecordsView> {
   const companyId = requiredString(params, "companyId");
   const filter = parseProjectFilter(optionalString(params, "project"));
-  const [rows, projects, agents] = await Promise.all([
+  const [rows, projects, agents, reviews] = await Promise.all([
     companyRecords(ctx, companyId),
     ctx.projects.list({ companyId }),
     ctx.agents.list({ companyId }),
+    store.listForCompany(companyId),
   ]);
   const counts = new Map<string, number>();
   for (const row of rows) {
@@ -73,8 +95,11 @@ async function loadRecords(ctx: PluginContext, params: Record<string, unknown>):
   for (const [id, count] of counts) {
     if (!options.some((option) => option.id === id)) options.push({ id, name: `Unknown project ${id.slice(0, 8)}`, count });
   }
+  const byRecord = groupReviews(reviews);
   return {
-    rows: rows.filter((row) => matchesProject(row, filter)),
+    rows: rows
+      .filter((row) => matchesProject(row, filter))
+      .map((row) => withReview(row, byRecord.get(recordKey(row.issueId, row.commentPrefix)) ?? [])),
     projects: options,
     noProjectCount: rows.filter((row) => row.projectId === null).length,
     total: rows.length,
@@ -82,35 +107,90 @@ async function loadRecords(ctx: PluginContext, params: Record<string, unknown>):
   };
 }
 
-async function loadExchange(ctx: PluginContext, params: Record<string, unknown>): Promise<ExchangeView> {
-  const companyId = requiredString(params, "companyId");
-  const issueId = requiredString(params, "issueId");
-  const prefix = optionalString(params, "comment");
+async function findRecord(ctx: PluginContext, companyId: string, issueId: string, prefix: string | null) {
   if (prefix !== null && prefix.length !== AGREEMENT_ID_LENGTH) {
     throw new Error(`comment must be the first ${AGREEMENT_ID_LENGTH} characters of a comment id`);
   }
   const issue = await ctx.issues.get(issueId, companyId);
   if (!issue || recordKind(issue) === null) throw new Error("No Arbitration record on this issue");
-  const [comments, agents] = await Promise.all([
-    ctx.issues.listComments(issue.id, companyId),
-    ctx.agents.list({ companyId }),
-  ]);
+  const comments = await ctx.issues.listComments(issue.id, companyId);
   const record = holderRecords(issue, comments).find((row) => row.commentPrefix === prefix);
   if (!record) throw new Error(prefix ? `No agreement ${prefix} on this issue` : "This issue's record is an agreement: name its comment");
+  return { issue, comments, record };
+}
+
+async function loadExchange(ctx: PluginContext, store: ReviewStore, params: Record<string, unknown>): Promise<ExchangeView> {
+  const companyId = requiredString(params, "companyId");
+  const prefix = optionalString(params, "comment");
+  const { issue, comments, record } = await findRecord(ctx, companyId, requiredString(params, "issueId"), prefix);
+  const [agents, reviews] = await Promise.all([
+    ctx.agents.list({ companyId }),
+    store.listForRecord(companyId, record.issueId, record.commentPrefix),
+  ]);
   const summaries = agentSummaries(agents);
   const project = record.projectId ? await ctx.projects.get(record.projectId, companyId) : null;
   return {
-    record,
+    record: withReview(record, reviews),
     projectName: project?.name ?? null,
     entries: exchangeEntries(issue, comments, summaries, prefix),
     agents: [...summaries.values()],
+    reviews,
   };
+}
+
+async function recordReview(
+  ctx: PluginContext,
+  store: ReviewStore,
+  params: Record<string, unknown>,
+  context: PluginPerformActionContext,
+): Promise<ReviewResult> {
+  if (context.actor.type !== "user" || !context.actor.userId) {
+    throw new Error("Only a board user can review a decision");
+  }
+  const companyId = context.companyId ?? requiredString(params, "companyId");
+  const input = parseReviewInput(params);
+  const { record } = await findRecord(ctx, companyId, input.issueId, input.commentPrefix);
+  const review: DecisionReview = {
+    id: randomUUID(),
+    companyId,
+    issueId: record.issueId,
+    commentPrefix: record.commentPrefix,
+    recordKind: record.kind,
+    recordState: record.state,
+    recordProposal: record.proposal,
+    recordOption: record.option,
+    verdict: input.verdict,
+    note: input.note,
+    reviewerUserId: context.actor.userId,
+    createdAt: new Date().toISOString(),
+  };
+  await store.add(review);
+  await ctx.activity.log({
+    companyId,
+    message: REVIEW_ACTIVITY_ACTION,
+    entityType: "issue",
+    entityId: record.issueId,
+    metadata: {
+      reviewId: review.id,
+      verdict: review.verdict,
+      recordKind: review.recordKind,
+      commentPrefix: review.commentPrefix,
+      recordState: review.recordState,
+      recordProposal: review.recordProposal,
+      recordOption: review.recordOption,
+      reviewerUserId: review.reviewerUserId,
+      hasNote: review.note !== null,
+    },
+  });
+  return { review, status: reviewStatus(record, [review]) };
 }
 
 const plugin = definePlugin({
   async setup(ctx) {
-    ctx.data.register(DATA_KEYS.records, (params) => loadRecords(ctx, params));
-    ctx.data.register(DATA_KEYS.exchange, (params) => loadExchange(ctx, params));
+    const store = sqlReviewStore(ctx.db);
+    ctx.data.register(DATA_KEYS.records, (params) => loadRecords(ctx, store, params));
+    ctx.data.register(DATA_KEYS.exchange, (params) => loadExchange(ctx, store, params));
+    ctx.actions.register(ACTION_KEYS.review, (params, context) => recordReview(ctx, store, params, context));
     ctx.logger.info("arbitration ready");
   },
 

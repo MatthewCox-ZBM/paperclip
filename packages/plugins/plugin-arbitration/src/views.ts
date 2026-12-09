@@ -1,4 +1,5 @@
 import type { AgentSummary, ExchangeEntry, RecordRow } from "./records.js";
+import type { DecisionReview, ReviewStatus } from "./reviews.js";
 
 export interface ProjectOption {
   id: string;
@@ -6,8 +7,12 @@ export interface ProjectOption {
   count: number;
 }
 
+export interface ReviewedRecord extends RecordRow {
+  review: ReviewStatus;
+}
+
 export interface RecordsView {
-  rows: RecordRow[];
+  rows: ReviewedRecord[];
   projects: ProjectOption[];
   noProjectCount: number;
   total: number;
@@ -15,8 +20,14 @@ export interface RecordsView {
 }
 
 export interface ExchangeView {
-  record: RecordRow;
+  record: ReviewedRecord;
   projectName: string | null;
   entries: ExchangeEntry[];
   agents: AgentSummary[];
+  reviews: DecisionReview[];
+}
+
+export interface ReviewResult {
+  review: DecisionReview;
+  status: ReviewStatus;
 }
