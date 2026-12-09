@@ -1,4 +1,5 @@
 import type { StatusBadgeVariant } from "@paperclipai/plugin-sdk/ui";
+import type { AnalysisBadge, DecisionAnalysis } from "../analysis.js";
 import { PAGE_ROUTE } from "../constants.js";
 import type { RecordKind } from "../contract.js";
 import type { ExchangeEntry, RecordRow, RecordSnapshot } from "../records.js";
@@ -136,4 +137,13 @@ export function snapshotLabel(snapshot: RecordSnapshot): string {
   if (snapshot.recordOption) parts.push(`Option ${snapshot.recordOption}`);
   if (snapshot.recordProposal !== null) parts.push(`proposal ${snapshot.recordProposal}`);
   return parts.join(", ");
+}
+
+export function analysisBadgeLabel(badge: AnalysisBadge): { label: string; status: StatusBadgeVariant } {
+  return badge === "current" ? { label: "Analysis", status: "info" } : { label: "Analysis (superseded)", status: "pending" };
+}
+
+export function analysisFailureText(analysis: Pick<DecisionAnalysis, "status" | "error">): string {
+  const what = analysis.status === "interrupted" ? "was interrupted" : "failed";
+  return `The last analysis ${what}: ${analysis.error ?? "no reason recorded"}`;
 }
