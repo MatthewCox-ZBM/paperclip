@@ -54,6 +54,10 @@ vi.mock("./pages/apps/AppsConnect", () => ({ AppsConnect: () => <div>CONNECT_APP
 vi.mock("./pages/AgentChats", () => ({ AgentChats: () => <div>CHATS_PAGE</div> }));
 vi.mock("./pages/Inbox", () => ({ Inbox: () => <div>INBOX_PAGE</div> }));
 vi.mock("./pages/Issues", () => ({ Issues: () => <div>TASKS_PAGE</div> }));
+vi.mock("./pages/PluginPage", () => ({ PluginPage: () => <div>PLUGIN_PAGE</div> }));
+vi.mock("./hooks/usePluginPageRouteRoots", () => ({
+  usePluginPageRouteRoots: () => ({ roots: new Set(["arbitration", "plugins"]), loaded: true }),
+}));
 
 const PAP_COMPANY = {
   id: "company-1",
@@ -136,6 +140,25 @@ describe("App deep-link routing for links written outside the app", () => {
   it("forwards unprefixed /inbox into the reader's company", async () => {
     const root = await renderAppAt(container, "/inbox");
     await vi.waitFor(() => expect(currentLocation(container)).toMatch(/^\/PAP\/(inbox\/|issues\?)/));
+    flushSync(() => root.unmount());
+  });
+
+  it.each([
+    ["/arbitration", "/PAP/arbitration"],
+    ["/arbitration/803ad706?project=none", "/PAP/arbitration/803ad706?project=none"],
+    ["/plugins/plugin-1", "/PAP/plugins/plugin-1"],
+  ])("forwards the company-free plugin page path %s into the reader's company", async (from, to) => {
+    const root = await renderAppAt(container, from);
+    await vi.waitFor(() => expect(container.textContent).toContain("PLUGIN_PAGE"));
+    expect(currentLocation(container)).toBe(to);
+    flushSync(() => root.unmount());
+  });
+
+  it("leaves a first segment that is neither a company nor a plugin page unresolved", async () => {
+    const root = await renderAppAt(container, "/not-a-plugin");
+    await vi.waitFor(() => expect(container.textContent).not.toBe(""));
+    expect(currentLocation(container)).toBe("/not-a-plugin");
+    expect(container.textContent).not.toContain("PLUGIN_PAGE");
     flushSync(() => root.unmount());
   });
 

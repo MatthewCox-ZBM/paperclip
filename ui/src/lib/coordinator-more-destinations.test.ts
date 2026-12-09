@@ -3,6 +3,7 @@ import { Boxes, Puzzle, Search, Settings } from "lucide-react";
 import type { PluginUiContribution } from "@/api/plugins";
 import { buildPinnedNavigationItems } from "@/components/CoordinatorSidebar";
 import { moreMenuEntries, pluginPageDestinations, type MoreDestination } from "./coordinator-more-destinations";
+import { pluginPageRouteRoots, pluginPageRoutes } from "./plugin-page-routes";
 
 function contribution(pluginId: string, slots: PluginUiContribution["slots"]): PluginUiContribution {
   return { pluginId, pluginKey: `key.${pluginId}`, displayName: pluginId, version: "1.0.0", uiEntryFile: "index.js", slots, launchers: [] };
@@ -14,20 +15,31 @@ const contributions = [
     { type: "sidebar", id: "link", displayName: "Arbitration link", exportName: "Link" },
   ]),
   contribution("wiki", [{ type: "page", id: "page", displayName: "Wiki", exportName: "Page" }]),
-  contribution("settings-only", [{ type: "settingsPage", id: "settings", displayName: "Settings", exportName: "Settings" }]),
+  contribution("settings-only", [{ type: "settingsPage", id: "settings", displayName: "Settings", exportName: "Settings", routePath: "only" }]),
   contribution("clash", [{ type: "page", id: "page", displayName: "Another arbitration", exportName: "Page", routePath: "arbitration" }]),
 ] as PluginUiContribution[];
 
-describe("pluginPageDestinations", () => {
-  it("lists each plugin page once, by its route or its plugin id, sorted by name", () => {
-    expect(pluginPageDestinations(contributions, Puzzle)).toEqual([
-      { label: "Arbitration", to: "/arbitration", icon: Puzzle, section: "plugins" },
-      { label: "Wiki", to: "/plugins/wiki", icon: Puzzle, section: "plugins" },
+describe("pluginPageRoutes and pluginPageRouteRoots", () => {
+  it("maps each plugin page to one company-free route, by its route path or its plugin id", () => {
+    expect(pluginPageRoutes(contributions)).toEqual([
+      { label: "Arbitration", path: "/arbitration" },
+      { label: "Wiki", path: "/plugins/wiki" },
     ]);
+    expect([...pluginPageRouteRoots(contributions)].sort()).toEqual(["arbitration", "plugins"]);
   });
 
-  it("lists nothing before the contributions load", () => {
-    expect(pluginPageDestinations(undefined, Puzzle)).toEqual([]);
+  it("has no routes before the contributions load", () => {
+    expect(pluginPageRoutes(undefined)).toEqual([]);
+    expect(pluginPageRouteRoots(undefined).size).toBe(0);
+  });
+});
+
+describe("pluginPageDestinations", () => {
+  it("lists each plugin page by its company-free route, sorted by name", () => {
+    expect(pluginPageDestinations([...contributions].reverse(), Puzzle)).toEqual([
+      { label: "Another arbitration", to: "/arbitration", icon: Puzzle, section: "plugins" },
+      { label: "Wiki", to: "/plugins/wiki", icon: Puzzle, section: "plugins" },
+    ]);
   });
 });
 
@@ -51,8 +63,7 @@ describe("moreMenuEntries", () => {
 
 describe("buildPinnedNavigationItems", () => {
   it("shows a pinned plugin page and drops a pin whose plugin is gone", () => {
-    const destinations = pluginPageDestinations(contributions, Puzzle);
-    const items = buildPinnedNavigationItems(["/arbitration", "/removed-plugin"], [], destinations);
+    const items = buildPinnedNavigationItems(["/arbitration", "/removed-plugin"], [], pluginPageDestinations(contributions, Puzzle));
     expect(items.map((item) => [item.key, "to" in item ? item.to : null, item.label])).toEqual([["/arbitration", "/arbitration", "Arbitration"]]);
   });
 });
