@@ -12,7 +12,22 @@ export const ANALYSIS_MESSAGE_MAX_CHARS = 12_000;
 export const ANALYSIS_HISTORY_MAX_CHARS = 300_000;
 export const ANALYSIS_LISTEN_WINDOW_MS = 30 * 60 * 1000;
 export const ANALYSIS_STALE_AFTER_MS = ANALYSIS_LISTEN_WINDOW_MS + 2 * 60 * 1000;
-export const OPEN_DECISION_STATES: readonly DecisionState[] = ["proposed", "rejected", "reserved", "developer"];
+/**
+ * Who acts next on a decision still open, so whose next run on the issue
+ * reads an analysis posted in its thread (`decision_where` in the team's
+ * `handoff.py`). The Analyze dialog and the worker's refusal both name the
+ * reader from this table.
+ */
+export const NEXT_THREAD_READER = {
+  proposed: { reader: "Arbiter", step: "reviews the proposal" },
+  rejected: { reader: "coordinator", step: "revises the rejected proposal" },
+  reserved: { reader: "coordinator", step: "writes the developer's card" },
+  exhausted: { reader: "coordinator", step: "writes the developer's card" },
+  developer: { reader: "coordinator", step: "records the developer's answer" },
+} as const satisfies Partial<Record<DecisionState, { reader: string; step: string }>>;
+export type OpenDecisionState = keyof typeof NEXT_THREAD_READER;
+export type NextThreadReader = (typeof NEXT_THREAD_READER)[OpenDecisionState];
+export const OPEN_DECISION_STATES = Object.keys(NEXT_THREAD_READER) as readonly OpenDecisionState[];
 /** The states whose arrival starts an automatic analysis while Automatic Analysis is on. */
 export const AUTOMATIC_ANALYSIS_STATES: readonly DecisionState[] = ["decided", "answered", "overruled", "developer", "reserved", "exhausted"];
 /** Paperclip stores an agent on the Paperclip Runner with this adapter type. */
@@ -46,7 +61,8 @@ export type AnalysisBadge = "current" | "superseded";
 export interface AnalysisAvailability {
   allowed: boolean;
   reason: string | null;
-  needsConfirmation: boolean;
+  /** The question the page asks before a click on a decision still open; null when it asks nothing. */
+  confirmation: string | null;
 }
 
 export interface AnalystSummary {
@@ -91,8 +107,26 @@ export interface AnalysisStore {
   interruptRunning(input: AnalysisInterrupt): Promise<number>;
 }
 
+export function nextThreadReader(state: string | null): NextThreadReader | null {
+  return Object.hasOwn(NEXT_THREAD_READER, state ?? "") ? NEXT_THREAD_READER[state as OpenDecisionState] : null;
+}
+
 export function needsConfirmation(state: string | null): boolean {
-  return (OPEN_DECISION_STATES as readonly string[]).includes(state ?? "");
+  return nextThreadReader(state) !== null;
+}
+
+/** The Analyze dialog's question on a decision still open; null on a finished one. */
+export function confirmationQuestion(state: string | null): string | null {
+  const next = nextThreadReader(state);
+  if (!next) return null;
+  return `This decision is still open. The ${next.reader}'s next run on this issue, which ${next.step}, will read the analysis in its thread. Analyze anyway?`;
+}
+
+/** The worker's refusal of an unconfirmed click on a decision still open; null on a finished one. */
+export function confirmationRefusal(state: string | null): string | null {
+  const next = nextThreadReader(state);
+  if (!next) return null;
+  return `This decision is still open: confirm that the ${next.reader}'s next run on this issue, which ${next.step}, may read the analysis`;
 }
 
 export function isStale(analysis: Pick<DecisionAnalysis, "status" | "createdAt">, now: Date): boolean {
@@ -290,7 +324,7 @@ export function analysisView(
     outOfDate: latest !== null && !snapshotMatches(latest, record),
     badges: analysisBadges(analyses),
     analyst,
-    availability: { allowed: reason === null, reason, needsConfirmation: needsConfirmation(record.state) },
+    availability: { allowed: reason === null, reason, confirmation: confirmationQuestion(record.state) },
   };
 }
 

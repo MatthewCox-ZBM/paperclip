@@ -52,7 +52,7 @@ const manifest: PaperclipPluginManifestV1 = {
       [CONFIG_KEYS.automaticAnalysis]: {
         type: "boolean",
         title: "Automatic Analysis",
-        description: "Has the analyst analyze a decision, with no click, each time its state changes to decided, answered, overruled, developer, reserved or exhausted, once per state. Each analysis is one Opus run. An analysis of a decision still open (developer, reserved) is posted in its thread without asking. Needs Analysis enabled.",
+        description: "Has the analyst analyze a decision, with no click, each time its state changes to decided, answered, overruled, developer, reserved or exhausted, once per state. Each analysis is one Opus run. An analysis of a decision still open (developer, reserved, exhausted) is posted in its thread without asking. Needs Analysis enabled.",
         default: false,
       },
     },

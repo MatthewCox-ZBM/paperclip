@@ -276,7 +276,7 @@ function AnalyzeControl({
   const [confirming, setConfirming] = useState(false);
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const { allowed, reason, needsConfirmation } = analysis.availability;
+  const { allowed, reason, confirmation } = analysis.availability;
   async function start(confirmOpen: boolean) {
     setConfirming(false);
     setStarting(true);
@@ -298,15 +298,15 @@ function AnalyzeControl({
           type="button"
           className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50"
           disabled={!allowed || starting}
-          onClick={() => (needsConfirmation ? setConfirming(true) : void start(false))}
+          onClick={() => (confirmation ? setConfirming(true) : void start(false))}
         >
           {starting ? "Starting…" : "Analyze"}
         </button>
         {reason ? <span className="text-xs text-muted-foreground">{reason}</span> : null}
       </div>
-      {confirming ? (
+      {confirming && confirmation ? (
         <div role="alertdialog" aria-label="Analyze an open decision" className="space-y-2 rounded-md border px-3 py-2 text-sm">
-          <div>This decision is still open. The Arbiter&apos;s next run on this issue will read the analysis in its thread. Analyze anyway?</div>
+          <div>{confirmation}</div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50" onClick={() => void start(true)}>
               Analyze anyway

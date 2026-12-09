@@ -16,7 +16,10 @@ import {
   checkReply,
   exchangeIndex,
   historySize,
+  confirmationQuestion,
+  confirmationRefusal,
   needsConfirmation,
+  nextThreadReader,
   sqlAnalysisStore,
   stripAgentMentions,
   waitForAnalystSetup,
@@ -117,11 +120,51 @@ describe("buildAnalysisMessage", () => {
 });
 
 describe("needsConfirmation", () => {
-  it("asks only on a decision that is still open", () => {
-    const asked = DECISION_STATES.filter((state) => needsConfirmation(state));
-    expect(asked).toEqual(["proposed", "rejected", "reserved", "developer"]);
-    expect(DECISION_STATES.filter((state) => !needsConfirmation(state))).toEqual(["decided", "exhausted", "answered", "overruled"]);
+  it.each([
+    ["proposed", true],
+    ["decided", false],
+    ["rejected", true],
+    ["reserved", true],
+    ["exhausted", true],
+    ["developer", true],
+    ["answered", false],
+    ["overruled", false],
+  ] as const)("on a decision %s asks: %s", (state, asks) => {
+    expect(needsConfirmation(state)).toBe(asks);
+  });
+
+  it("covers every decision state, and asks nothing with no state or an unknown one", () => {
+    expect(DECISION_STATES.filter((state) => needsConfirmation(state))).toEqual(["proposed", "rejected", "reserved", "exhausted", "developer"]);
     expect(needsConfirmation(null)).toBe(false);
+    expect(needsConfirmation("pending")).toBe(false);
+    expect(needsConfirmation("toString")).toBe(false);
+  });
+});
+
+describe("the next reader of an open decision's thread", () => {
+  it.each([
+    ["proposed", "Arbiter", "reviews the proposal"],
+    ["rejected", "coordinator", "revises the rejected proposal"],
+    ["reserved", "coordinator", "writes the developer's card"],
+    ["exhausted", "coordinator", "writes the developer's card"],
+    ["developer", "coordinator", "records the developer's answer"],
+  ] as const)("on %s names the %s, which %s, in the dialog and the refusal", (state, reader, step) => {
+    expect(nextThreadReader(state)).toEqual({ reader, step });
+    expect(confirmationQuestion(state)).toBe(
+      `This decision is still open. The ${reader}'s next run on this issue, which ${step}, will read the analysis in its thread. Analyze anyway?`,
+    );
+    expect(confirmationRefusal(state)).toBe(`This decision is still open: confirm that the ${reader}'s next run on this issue, which ${step}, may read the analysis`);
+  });
+
+  it.each(["decided", "answered", "overruled", null] as const)("on %s names no reader and asks nothing", (state) => {
+    expect(nextThreadReader(state)).toBeNull();
+    expect(confirmationQuestion(state)).toBeNull();
+    expect(confirmationRefusal(state)).toBeNull();
+  });
+
+  it("names the Arbiter only on proposed", () => {
+    const arbiter = DECISION_STATES.filter((state) => nextThreadReader(state)?.reader === "Arbiter");
+    expect(arbiter).toEqual(["proposed"]);
   });
 });
 
@@ -190,7 +233,7 @@ describe("analysisBadges and analysisView", () => {
     expect(view.latest?.id).toBe("an-2");
     expect(view.lastFailure?.id).toBe("an-3");
     expect(view.outOfDate).toBe(false);
-    expect(view.availability).toEqual({ allowed: true, reason: null, needsConfirmation: false });
+    expect(view.availability).toEqual({ allowed: true, reason: null, confirmation: null });
   });
 
   it("calls an analysis out of date once the record moves on", () => {
@@ -212,7 +255,8 @@ describe("analysisBadges and analysisView", () => {
 
   it("passes on a refusal from the settings or the analyst, and asks to confirm on an open decision", () => {
     const view = analysisView({ state: "rejected", proposal: 1, option: null }, [], { id: "a", name: "Arbitration Analyst", status: "paused" }, "Arbitration Analyst is paused.", now);
-    expect(view.availability).toEqual({ allowed: false, reason: "Arbitration Analyst is paused.", needsConfirmation: true });
+    expect(view.availability).toEqual({ allowed: false, reason: "Arbitration Analyst is paused.", confirmation: confirmationQuestion("rejected") });
+    expect(view.availability.confirmation).toContain("The coordinator's next run");
     expect(view.analyst?.status).toBe("paused");
   });
 });

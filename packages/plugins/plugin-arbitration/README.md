@@ -110,9 +110,19 @@ analysis (a new proposal, an answer, an overrule), so it can be run again.
 
 ### What a click does
 
-1. Only a board user can analyze; the plugin refuses an agent or the system. On a decision still open (`proposed`,
-   `rejected`, `reserved`, `developer`) the page first asks to confirm, because the Arbiter's next run on that issue
-   reads the analysis in its thread; the plugin refuses an unconfirmed request too.
+1. Only a board user can analyze; the plugin refuses an agent or the system. On a decision still open the page first
+   asks to confirm, because the next run on that issue reads the analysis in its thread, and the confirmation names
+   whose run that is; the plugin refuses an unconfirmed request too, naming the same reader. `decided`, `answered`
+   and `overruled` ask nothing.
+
+   | State | Next reader of the thread |
+   |---|---|
+   | `proposed` | the Arbiter, which reviews the proposal |
+   | `rejected` | the coordinator, which revises the rejected proposal |
+   | `reserved`, `exhausted` | the coordinator, which writes the developer's card |
+   | `developer` | the coordinator, which records the developer's answer |
+
+   Both texts come from one table, `NEXT_THREAD_READER` in `src/analysis.ts`.
 2. The plugin creates the analyst for the company the first time (a plugin-managed agent, `claude_local`, model
    `claude-opus-5-5`, effort `xhigh`, run timeout 1,500 seconds, no monthly budget, its instructions in
    `agents/analyst/AGENTS.md`). The manifest asks for the legacy runner and Claude Code's CLI engine
@@ -162,9 +172,9 @@ With **Automatic Analysis** on (off by default), the plugin analyzes a decision,
   plugin checks the decision again and analyzes the state it reached, if that is a listed one not analyzed yet. The
   earlier analysis then shows as superseded.
 - Its own comment starts nothing: a comment doesn't change the state label.
-- It asks for no confirmation, also on a decision still open (`developer`, `reserved`): switching the setting on is the
-  consent. The comment's first line says it was started automatically, and the page labels the analysis
-  **Automatic**.
+- It asks for no confirmation, also on a decision still open (`developer`, `reserved`, `exhausted`): switching the
+  setting on is the consent. The comment's first line says it was started automatically, and the page labels the
+  analysis **Automatic**.
 - The runner and engine check above applies. An automatic analysis it refuses is recorded as failed, with the reason,
   and the page shows it as the last automatic analysis's failure.
 - No backfill: a decision already in a listed state when the setting is switched on is analyzed only when its state

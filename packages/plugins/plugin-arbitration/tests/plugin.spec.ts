@@ -4,7 +4,7 @@ import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/tes
 import { ACTION_KEYS, ANALYST_AGENT_KEY, DATA_KEYS, analysisStreamChannel } from "../src/constants.js";
 import manifest from "../src/manifest.js";
 import plugin, { ISSUE_PAGE_SIZE, analysisEnabled, analysisTaskKey, automaticAnalysisEnabled, parseProjectFilter } from "../src/worker.js";
-import { ANALYSIS_ACTIVITY_ACTION, INTERRUPTED_BY_RESTART } from "../src/analysis.js";
+import { ANALYSIS_ACTIVITY_ACTION, INTERRUPTED_BY_RESTART, confirmationQuestion, confirmationRefusal } from "../src/analysis.js";
 import { REVIEW_ACTIVITY_ACTION } from "../src/reviews.js";
 import type { AnalyzeResult, ExchangeView, RecordsView, ReviewResult } from "../src/views.js";
 import { memoryDb, type MemoryDb } from "./memory-db.js";
@@ -217,7 +217,7 @@ describe("analysis", () => {
 
   it("offers Analyze on a decision only, with what the page needs to show it", async () => {
     const decision = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
-    expect(decision.analysis).toMatchObject({ latest: null, running: null, analyst: null, availability: { allowed: true, reason: null, needsConfirmation: false } });
+    expect(decision.analysis).toMatchObject({ latest: null, running: null, analyst: null, availability: { allowed: true, reason: null, confirmation: null } });
     const agreement = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: "i1", comment: "aaaaaaaa" });
     expect(agreement.analysis).toBeNull();
     await expect(analyze({ issueId: "a1" })).rejects.toThrow("Only a decision can be analyzed");
@@ -316,14 +316,32 @@ describe("analysis", () => {
     expect(view.analysis?.availability).toMatchObject({ allowed: false, reason: "An analysis of this decision is running." });
   });
 
-  it("asks to confirm on a decision still open, and sends nothing until confirmed", async () => {
+  it.each([
+    ["proposed", "Arbiter"],
+    ["rejected", "coordinator"],
+    ["reserved", "coordinator"],
+    ["exhausted", "coordinator"],
+    ["developer", "coordinator"],
+  ] as const)("asks to confirm on a decision still %s, names the %s as its next reader, and sends nothing until confirmed", async (state, reader) => {
     const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
-    harness.seed({ issues: [{ ...threeProposalIssue, kvLabels: { ...threeProposalIssue.kvLabels, "arbitration.state": "rejected" } }] });
-    await expect(analyze()).rejects.toThrow("This decision is still open");
+    harness.seed({ issues: [{ ...threeProposalIssue, kvLabels: { ...threeProposalIssue.kvLabels, "arbitration.state": state } }] });
+    const view = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
+    expect(view.analysis?.availability.confirmation).toBe(confirmationQuestion(state));
+    expect(view.analysis?.availability.confirmation).toContain(`The ${reader}'s next run on this issue`);
+    await expect(analyze()).rejects.toThrow(confirmationRefusal(state)!);
+    await expect(analyze()).rejects.toThrow(`confirm that the ${reader}'s next run on this issue`);
     expect(send).not.toHaveBeenCalled();
     expect(db.analyses).toHaveLength(0);
     const result = await analyze({ issueId: decisionId, confirmOpen: true });
-    expect(db.analyses[0]).toMatchObject({ id: result.analysisId, record_state: "rejected" });
+    expect(db.analyses[0]).toMatchObject({ id: result.analysisId, record_state: state });
+  });
+
+  it.each(["answered", "overruled"] as const)("starts at once on a finished decision %s, with no confirmation", async (state) => {
+    harness.seed({ issues: [{ ...threeProposalIssue, kvLabels: { ...threeProposalIssue.kvLabels, "arbitration.state": state } }] });
+    const view = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
+    expect(view.analysis?.availability.confirmation).toBeNull();
+    const result = await analyze();
+    expect(db.analyses[0]).toMatchObject({ id: result.analysisId, record_state: state });
   });
 
   it("refuses an agent or the system, a company without saved settings, and one that switched analysis off", async () => {

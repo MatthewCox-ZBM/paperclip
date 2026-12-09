@@ -22,9 +22,9 @@ import {
   automaticAnalysisCheck,
   buildAnalysisMessage,
   checkReply,
+  confirmationRefusal,
   effectiveAnalysis,
   historySize,
-  needsConfirmation,
   sqlAnalysisStore,
   staleCutoff,
   waitForAnalystSetup,
@@ -543,9 +543,8 @@ async function startAnalysis(
   if (settings) throw new Error(settings);
   const { issue, comments, record } = await findRecord(ctx, companyId, requiredString(params, "issueId"), null);
   if (record.kind !== "decision") throw new Error("Only a decision can be analyzed");
-  if (needsConfirmation(record.state) && params.confirmOpen !== true) {
-    throw new Error("This decision is still open: confirm that the Arbiter's next run on this issue may read the analysis");
-  }
+  const unconfirmed = confirmationRefusal(record.state);
+  if (unconfirmed && params.confirmOpen !== true) throw new Error(unconfirmed);
   const result = await beginAnalysis(ctx, stores, { companyId, issue, comments, record, origin: "click", requestedByUserId: context.actor.userId });
   if (!result) throw new Error("The analysis didn't start");
   return result;
