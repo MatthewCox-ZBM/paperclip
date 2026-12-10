@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { Command } from "commander";
 import type { Company, HeartbeatRun, Issue } from "@paperclipai/shared";
 import {
@@ -18,7 +19,11 @@ import { openPluginBridgeStream } from "./plugin.js";
  * fails the CLI's tests.
  */
 export const ARBITRATION_PLUGIN_ID = "paperclip.arbitration";
-export const ARBITRATION_DATA_KEYS = { latest: "latest", exchange: "exchange" } as const;
+export const ARBITRATION_DATA_KEYS = { latest: "latest", exchange: "exchange", instructions: "instructions" } as const;
+/** The plugin setting that holds the analyst's instructions ("Analyst instructions" on the settings page). */
+export const ARBITRATION_CONFIG_KEYS = { analystInstructions: "analystInstructions" } as const;
+/** The longest instructions the plugin's settings accept. */
+export const ARBITRATION_INSTRUCTIONS_MAX_CHARS = 100_000;
 export const ARBITRATION_ACTION_KEYS = { review: "review", analyze: "analyze" } as const;
 export const ARBITRATION_ANALYSES_CHANNEL = "analyses";
 export const ARBITRATION_KIND_FILTERS = ["all", "decision", "audit", "agreement"] as const;
@@ -109,6 +114,27 @@ interface AnalyzeResult {
   runId: string;
 }
 
+/** The plugin's `instructions` data key: the instructions it writes to the analyst. */
+interface InstructionsView {
+  source: "saved" | "shipped";
+  instructions: string;
+  entryFile: string;
+  maxChars: number;
+  analyst: { id: string; name: string; status: string } | null;
+}
+
+/** Whether the analyst's instructions file holds the instructions the plugin writes, or there is no analyst yet. */
+type AnalystDelivery = "matches" | "differs" | "no_analyst";
+
+interface InstructionsReport extends InstructionsView {
+  delivery: AnalystDelivery;
+}
+
+/** The company's saved plugin settings, as `GET /api/plugins/:pluginId/config` returns them (null when none are saved). */
+interface PluginSettings {
+  configJson: Record<string, unknown>;
+}
+
 interface LatestOptions extends BaseClientOptions {
   state?: string;
   kind?: string;
@@ -176,6 +202,44 @@ export function registerArbitrationCommands(program: Command): void {
       .option("--confirm-open", "Analyze a decision that is still open, as Analyze anyway does")
       .action(async (decision: string, opts: AnalyzeOptions) => {
         const code = await runCommand(() => analyze(decision, opts));
+        if (code !== 0) process.exit(code);
+      }),
+    { includeCompany: true },
+  );
+
+  const instructions = arbitration
+    .command("instructions")
+    .description("The Arbitration Analyst's instructions: the plugin settings' Analyst instructions, which the plugin writes to the analyst's AGENTS.md");
+
+  addCommonClientOptions(
+    instructions
+      .command("show")
+      .description("Print the instructions the plugin writes to the analyst; standard error says where they come from and whether the analyst's file matches them")
+      .action(async (opts: BaseClientOptions) => {
+        const code = await runCommand(() => showInstructions(opts));
+        if (code !== 0) process.exit(code);
+      }),
+    { includeCompany: true },
+  );
+
+  addCommonClientOptions(
+    instructions
+      .command("set")
+      .description("Save a file's text as the analyst's instructions in the plugin's settings, which the plugin then writes to the analyst (exit code 1 when the analyst's file doesn't match after the save)")
+      .argument("<file>", "The instructions file, or - to read them from standard input")
+      .action(async (file: string, opts: BaseClientOptions) => {
+        const code = await runCommand(() => setInstructions(file, opts));
+        if (code !== 0) process.exit(code);
+      }),
+    { includeCompany: true },
+  );
+
+  addCommonClientOptions(
+    instructions
+      .command("reset")
+      .description("Empty the saved instructions, so the plugin writes the instructions it ships to the analyst (exit code 1 when the analyst's file doesn't match after the save)")
+      .action(async (opts: BaseClientOptions) => {
+        const code = await runCommand(() => resetInstructions(opts));
         if (code !== 0) process.exit(code);
       }),
     { includeCompany: true },
@@ -417,6 +481,119 @@ async function printAnalysisEnd(
     console.error(`The analysis ${end === "interrupted" ? "was interrupted" : "failed"}: ${error}`);
   }
   return end === "done" ? 0 : EXIT_NOT_FOUND_OR_FAILED;
+}
+
+function pluginSettingsPath(companyId: string): string {
+  return `${apiPath`/api/plugins/${ARBITRATION_PLUGIN_ID}/config`}?${new URLSearchParams({ companyId }).toString()}`;
+}
+
+async function readPluginSettings(ctx: ResolvedClientContext, companyId: string): Promise<PluginSettings | null> {
+  return ctx.api.get<PluginSettings>(pluginSettingsPath(companyId));
+}
+
+/**
+ * Saves the company's plugin settings with the analyst's instructions replaced
+ * and every other setting kept. The settings route replaces the whole object and
+ * then hands it to the plugin, which writes the instructions to the analyst.
+ */
+async function saveAnalystInstructions(ctx: ResolvedClientContext, companyId: string, current: PluginSettings | null, text: string): Promise<void> {
+  const configJson = { ...(current?.configJson ?? {}), [ARBITRATION_CONFIG_KEYS.analystInstructions]: text };
+  await ctx.api.post(apiPath`/api/plugins/${ARBITRATION_PLUGIN_ID}/config`, { companyId, configJson });
+}
+
+/** The instructions the plugin writes to the analyst, and whether the analyst's instructions file holds them. */
+async function instructionsReport(ctx: ResolvedClientContext, companyId: string): Promise<InstructionsReport> {
+  const view = await pluginData<InstructionsView>(ctx, companyId, ARBITRATION_DATA_KEYS.instructions, {});
+  if (!view.analyst) return { ...view, delivery: "no_analyst" };
+  const query = new URLSearchParams({ path: view.entryFile });
+  const file = await ctx.api.get<{ content: string }>(`${apiPath`/api/agents/${view.analyst.id}/instructions-bundle/file`}?${query.toString()}`);
+  return { ...view, delivery: file?.content === view.instructions ? "matches" : "differs" };
+}
+
+function sourceText(report: InstructionsReport): string {
+  return report.source === "saved"
+    ? `Source:  the Arbitration settings' Analyst instructions (${characterCount(report.instructions)} characters)`
+    : `Source:  the instructions the plugin ships (${characterCount(report.instructions)} characters); the settings hold none`;
+}
+
+function deliveryText(report: InstructionsReport): string {
+  if (!report.analyst) return "Analyst: not created yet; the plugin writes these instructions when the first analysis creates it";
+  const name = `${report.analyst.name} (${report.analyst.id})`;
+  if (report.delivery === "matches") return `Analyst: ${name}; its ${report.entryFile} matches`;
+  return `Analyst: ${name}; its ${report.entryFile} differs (edited on the agent's page, or the plugin's last write failed and its log says why). The plugin writes these instructions again before the analyst's next analysis or question.`;
+}
+
+/** Characters as the settings' JSON Schema `maxLength` counts them: Unicode code points. */
+function characterCount(text: string): number {
+  return Array.from(text).length;
+}
+
+async function readInstructionsFile(file: string): Promise<string> {
+  try {
+    if (file !== "-") return await readFile(file, "utf8");
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    return Buffer.concat(chunks).toString("utf8");
+  } catch (error) {
+    throw new UsageError(`Couldn't read ${file === "-" ? "standard input" : file}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+async function showInstructions(opts: BaseClientOptions): Promise<number> {
+  const { ctx, companyId } = companyContext(opts);
+  const report = await instructionsReport(ctx, companyId);
+  if (ctx.json) {
+    printOutput(report, { json: true });
+    return 0;
+  }
+  process.stdout.write(report.instructions);
+  console.error([sourceText(report), deliveryText(report)].join("\n"));
+  return 0;
+}
+
+/** Prints what a save left the analyst with: exit code 0 when the plugin took the saved settings and the analyst's file matches them or no analyst exists yet. */
+function printSaveResult(ctx: ResolvedClientContext, saved: string, report: InstructionsReport, expected: { source: InstructionsReport["source"]; instructions?: string }): number {
+  const taken = report.source === expected.source && (expected.instructions === undefined || report.instructions === expected.instructions);
+  const delivered = report.delivery !== "differs";
+  if (ctx.json) {
+    printOutput({ saved, ...report }, { json: true });
+  } else {
+    const lines = [saved, sourceText(report), deliveryText(report)];
+    if (!taken) lines.push("The plugin still reports other instructions: it didn't take the saved settings. Check that the Arbitration plugin is running.");
+    (taken && delivered ? console.log : console.error)(lines.join("\n"));
+  }
+  return taken && delivered ? 0 : EXIT_NOT_FOUND_OR_FAILED;
+}
+
+async function setInstructions(file: string, opts: BaseClientOptions): Promise<number> {
+  const text = await readInstructionsFile(file);
+  if (text.trim() === "") {
+    throw new UsageError(`${file === "-" ? "Standard input" : file} holds no text. To give the analyst the instructions the plugin ships, run paperclipai arbitration instructions reset.`);
+  }
+  const length = characterCount(text);
+  if (length > ARBITRATION_INSTRUCTIONS_MAX_CHARS) {
+    throw new UsageError(`The instructions are ${length} characters; the Arbitration settings accept at most ${ARBITRATION_INSTRUCTIONS_MAX_CHARS}.`);
+  }
+  const { ctx, companyId } = companyContext(opts);
+  const current = await readPluginSettings(ctx, companyId);
+  await saveAnalystInstructions(ctx, companyId, current, text);
+  const saved = current
+    ? `Saved ${length} characters as the analyst's instructions in the Arbitration settings.`
+    : `Saved ${length} characters as the analyst's instructions in new Arbitration settings for this company; the other settings take their defaults.`;
+  return printSaveResult(ctx, saved, await instructionsReport(ctx, companyId), { source: "saved", instructions: text });
+}
+
+async function resetInstructions(opts: BaseClientOptions): Promise<number> {
+  const { ctx, companyId } = companyContext(opts);
+  const current = await readPluginSettings(ctx, companyId);
+  const held = current?.configJson[ARBITRATION_CONFIG_KEYS.analystInstructions];
+  if (typeof held !== "string" || held.trim() === "") {
+    const saved = "The Arbitration settings hold no instructions, so nothing was saved: the analyst gets the instructions the plugin ships.";
+    return printSaveResult(ctx, saved, await instructionsReport(ctx, companyId), { source: "shipped" });
+  }
+  await saveAnalystInstructions(ctx, companyId, current, "");
+  const saved = "Emptied the analyst's instructions in the Arbitration settings: the analyst gets the instructions the plugin ships.";
+  return printSaveResult(ctx, saved, await instructionsReport(ctx, companyId), { source: "shipped" });
 }
 
 interface AnalysisListener {

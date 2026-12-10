@@ -14,7 +14,7 @@ import {
   QUESTION_RUNNING,
 } from "../src/questions.js";
 import { REVIEW_ACTIVITY_ACTION } from "../src/reviews.js";
-import type { AnalyzeResult, AskResult, EndConversationResult, ExchangeView, LatestView, RecordsView, ReviewResult } from "../src/views.js";
+import type { AnalyzeResult, AskResult, EndConversationResult, ExchangeView, InstructionsView, LatestView, RecordsView, ReviewResult } from "../src/views.js";
 import { memoryDb, type MemoryDb } from "./memory-db.js";
 import {
   ARBITER,
@@ -710,6 +710,26 @@ describe("the analyst's instructions from the settings", () => {
     vi.setSystemTime(Date.now() + 60_000);
     await harness.performAction<AskResult>(ACTION_KEYS.ask, { issueId: decisionId, analysisId: first.analysisId, question: "Why?" }, asUser);
     expect(harness.getManagedAgentInstructions(agent.id)).toBe(VARIANT);
+  });
+
+  it("reports the shipped instructions and no analyst while the settings hold no text and no analysis has created the analyst", async () => {
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true }, { companyId: COMPANY });
+    const view = await harness.getData<InstructionsView>(DATA_KEYS.instructions, { companyId: COMPANY });
+    expect(view).toEqual({ source: "shipped", instructions: SHIPPED_ANALYST_INSTRUCTIONS, entryFile: "AGENTS.md", maxChars: 100_000, analyst: null });
+    expect(await analyst()).toBeNull();
+  });
+
+  it("reports the saved instructions and the analyst they are written to, and the shipped ones again once the box is emptied", async () => {
+    const agent = (await harness.ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, COMPANY)).agent!;
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true, analystInstructions: VARIANT }, { companyId: COMPANY });
+    const saved = await harness.getData<InstructionsView>(DATA_KEYS.instructions, { companyId: COMPANY });
+    expect(saved).toEqual({ source: "saved", instructions: VARIANT, entryFile: "AGENTS.md", maxChars: 100_000, analyst: { id: agent.id, name: agent.name, status: agent.status } });
+    expect(harness.getManagedAgentInstructions(agent.id)).toBe(saved.instructions);
+
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true, analystInstructions: "" }, { companyId: COMPANY });
+    const emptied = await harness.getData<InstructionsView>(DATA_KEYS.instructions, { companyId: COMPANY });
+    expect(emptied).toMatchObject({ source: "shipped", instructions: SHIPPED_ANALYST_INSTRUCTIONS });
+    expect(harness.getManagedAgentInstructions(agent.id)).toBe(SHIPPED_ANALYST_INSTRUCTIONS);
   });
 
   it("refuses a click when Paperclip doesn't save the instructions, and only logs a failed write after a settings save", async () => {

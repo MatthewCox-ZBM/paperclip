@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { Command } from "commander";
 import * as arbitrationPlugin from "@paperclipai/plugin-arbitration";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +10,9 @@ import {
   ARBITRATION_ANALYSES_CHANNEL,
   ARBITRATION_ANALYSIS_END_STATUSES,
   ARBITRATION_COMMENT_PREFIX_LENGTH,
+  ARBITRATION_CONFIG_KEYS,
   ARBITRATION_DATA_KEYS,
+  ARBITRATION_INSTRUCTIONS_MAX_CHARS,
   ARBITRATION_KIND_FILTERS,
   ARBITRATION_PLUGIN_ID,
   ARBITRATION_RESPONSE_MAX_LENGTH,
@@ -175,7 +180,13 @@ describe("arbitration commands", () => {
 
   it("names the plugin's own keys, filters, verdicts, limits and stream channel", () => {
     expect(ARBITRATION_PLUGIN_ID).toBe(arbitrationPlugin.PLUGIN_ID);
-    expect(ARBITRATION_DATA_KEYS).toEqual({ latest: arbitrationPlugin.DATA_KEYS.latest, exchange: arbitrationPlugin.DATA_KEYS.exchange });
+    expect(ARBITRATION_DATA_KEYS).toEqual({
+      latest: arbitrationPlugin.DATA_KEYS.latest,
+      exchange: arbitrationPlugin.DATA_KEYS.exchange,
+      instructions: arbitrationPlugin.DATA_KEYS.instructions,
+    });
+    expect(ARBITRATION_CONFIG_KEYS.analystInstructions).toBe(arbitrationPlugin.CONFIG_KEYS.analystInstructions);
+    expect(ARBITRATION_INSTRUCTIONS_MAX_CHARS).toBe(arbitrationPlugin.ANALYST_INSTRUCTIONS_MAX_CHARS);
     expect(ARBITRATION_ACTION_KEYS).toEqual({ review: arbitrationPlugin.ACTION_KEYS.review, analyze: arbitrationPlugin.ACTION_KEYS.analyze });
     expect(`${ARBITRATION_ANALYSES_CHANNEL}.${COMPANY_ID}`).toBe(arbitrationPlugin.analysisStreamChannel(COMPANY_ID));
     expect(ARBITRATION_KIND_FILTERS).toEqual(arbitrationPlugin.KIND_FILTERS);
@@ -411,6 +422,162 @@ describe("arbitration commands", () => {
 
       expect(await outcome).toBe("exit:3");
       expect(stderr.join("\n")).toContain("Stopped waiting after 32 minutes. The analysis may still finish; `paperclipai arbitration latest` shows it.");
+    });
+  });
+  describe("instructions", () => {
+    const SETTINGS_URL = `${PLUGIN}/config?companyId=${COMPANY_ID}`;
+    const ANALYST_FILE_URL = `${BASE}/api/agents/${AGENT_ID}/instructions-bundle/file?path=AGENTS.md`;
+    const VARIANT = "# Arbitration Analyst, variant D\n\nRead the message's exchange.\n";
+    const SHIPPED = "# Arbitration Analyst\n\nThe shipped instructions.\n";
+    const analyst = { id: AGENT_ID, name: "Arbitration Analyst", status: "idle" };
+    let tempDir: string;
+
+    function view(source: "saved" | "shipped", instructions: string, withAnalyst = true) {
+      return { data: { source, instructions, entryFile: "AGENTS.md", maxChars: 100_000, analyst: withAnalyst ? analyst : null } };
+    }
+
+    async function instructionsFile(text: string): Promise<string> {
+      const file = path.join(tempDir, "AGENTS.md");
+      await writeFile(file, text, "utf8");
+      return file;
+    }
+
+    beforeEach(async () => {
+      tempDir = await mkdtemp(path.join(tmpdir(), "paperclip-cli-arbitration-"));
+    });
+
+    afterEach(async () => {
+      await rm(tempDir, { recursive: true, force: true });
+    });
+
+    it("show prints the instructions the plugin writes, and on standard error their source and whether the analyst's file matches", async () => {
+      const written: string[] = [];
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+        written.push(String(chunk));
+        return true;
+      });
+      const calls = stubServer({
+        [`POST ${PLUGIN}/data/instructions`]: () => jsonResponse(view("saved", VARIANT)),
+        [`GET ${ANALYST_FILE_URL}`]: () => jsonResponse({ path: "AGENTS.md", content: VARIANT }),
+      });
+
+      await run(["arbitration", "instructions", "show"]);
+
+      expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([`POST ${PLUGIN}/data/instructions`, `GET ${ANALYST_FILE_URL}`]);
+      expect(calls[0]?.body).toEqual({ companyId: COMPANY_ID, params: {} });
+      expect(written.join("")).toBe(VARIANT);
+      expect(stderr.join("\n")).toContain(`Source:  the Arbitration settings' Analyst instructions (${VARIANT.length} characters)`);
+      expect(stderr.join("\n")).toContain(`Analyst: Arbitration Analyst (${AGENT_ID}); its AGENTS.md matches`);
+    });
+
+    it("show says when the analyst's file differs and when there is no analyst yet", async () => {
+      vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      stubServer({
+        [`POST ${PLUGIN}/data/instructions`]: () => jsonResponse(view("shipped", SHIPPED)),
+        [`GET ${ANALYST_FILE_URL}`]: () => jsonResponse({ path: "AGENTS.md", content: "# Edited on the agent page\n" }),
+      });
+      await run(["arbitration", "instructions", "show"]);
+      expect(stderr.join("\n")).toContain("the settings hold none");
+      expect(stderr.join("\n")).toContain("its AGENTS.md differs");
+
+      stderr.length = 0;
+      const calls = stubServer({ [`POST ${PLUGIN}/data/instructions`]: () => jsonResponse(view("shipped", SHIPPED, false)) });
+      await run(["arbitration", "instructions", "show"]);
+      expect(calls).toHaveLength(1);
+      expect(stderr.join("\n")).toContain("Analyst: not created yet");
+    });
+
+    it("set saves the file's text in the plugin's settings with the other settings kept, then checks the analyst's file", async () => {
+      const file = await instructionsFile(VARIANT);
+      const calls = stubServer({
+        [`GET ${SETTINGS_URL}`]: () => jsonResponse({ configJson: { analysisEnabled: true, automaticAnalysis: true, analystInstructions: "old" } }),
+        [`POST ${PLUGIN}/config`]: () => jsonResponse({ companyId: COMPANY_ID }),
+        [`POST ${PLUGIN}/data/instructions`]: () => jsonResponse(view("saved", VARIANT)),
+        [`GET ${ANALYST_FILE_URL}`]: () => jsonResponse({ path: "AGENTS.md", content: VARIANT }),
+      });
+
+      await run(["arbitration", "instructions", "set", file]);
+
+      expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+        `GET ${SETTINGS_URL}`,
+        `POST ${PLUGIN}/config`,
+        `POST ${PLUGIN}/data/instructions`,
+        `GET ${ANALYST_FILE_URL}`,
+      ]);
+      expect(calls[1]?.body).toEqual({
+        companyId: COMPANY_ID,
+        configJson: { analysisEnabled: true, automaticAnalysis: true, analystInstructions: VARIANT },
+      });
+      expect(stdout.join("\n")).toContain(`Saved ${VARIANT.length} characters as the analyst's instructions in the Arbitration settings.`);
+      expect(stdout.join("\n")).toContain("its AGENTS.md matches");
+    });
+
+    it("set creates the company's settings when none are saved", async () => {
+      const file = await instructionsFile(VARIANT);
+      const calls = stubServer({
+        [`GET ${SETTINGS_URL}`]: () => jsonResponse(null),
+        [`POST ${PLUGIN}/config`]: () => jsonResponse({ companyId: COMPANY_ID }),
+        [`POST ${PLUGIN}/data/instructions`]: () => jsonResponse(view("saved", VARIANT, false)),
+      });
+
+      await run(["arbitration", "instructions", "set", file]);
+
+      expect(calls[1]?.body).toEqual({ companyId: COMPANY_ID, configJson: { analystInstructions: VARIANT } });
+      expect(stdout.join("\n")).toContain("in new Arbitration settings for this company");
+      expect(stdout.join("\n")).toContain("Analyst: not created yet");
+    });
+
+    it("set exits 1 when the analyst's file doesn't hold the saved text, or the plugin reports other instructions", async () => {
+      const file = await instructionsFile(VARIANT);
+      stubServer({
+        [`GET ${SETTINGS_URL}`]: () => jsonResponse({ configJson: { analysisEnabled: true } }),
+        [`POST ${PLUGIN}/config`]: () => jsonResponse({ companyId: COMPANY_ID }),
+        [`POST ${PLUGIN}/data/instructions`]: () => jsonResponse(view("saved", VARIANT)),
+        [`GET ${ANALYST_FILE_URL}`]: () => jsonResponse({ path: "AGENTS.md", content: SHIPPED }),
+      });
+      await expect(run(["arbitration", "instructions", "set", file])).rejects.toThrow("exit:1");
+      expect(stderr.join("\n")).toContain("its AGENTS.md differs");
+
+      stderr.length = 0;
+      stubServer({
+        [`GET ${SETTINGS_URL}`]: () => jsonResponse({ configJson: { analysisEnabled: true } }),
+        [`POST ${PLUGIN}/config`]: () => jsonResponse({ companyId: COMPANY_ID }),
+        [`POST ${PLUGIN}/data/instructions`]: () => jsonResponse(view("shipped", SHIPPED, false)),
+      });
+      await expect(run(["arbitration", "instructions", "set", file])).rejects.toThrow("exit:1");
+      expect(stderr.join("\n")).toContain("it didn't take the saved settings");
+    });
+
+    it("set refuses an empty file, a missing file and text over the settings' limit with exit code 2, sending nothing", async () => {
+      const calls = stubServer({});
+      await expect(run(["arbitration", "instructions", "set", await instructionsFile(" \n")])).rejects.toThrow("exit:2");
+      expect(stderr.join("\n")).toContain("paperclipai arbitration instructions reset");
+      await expect(run(["arbitration", "instructions", "set", path.join(tempDir, "missing.md")])).rejects.toThrow("exit:2");
+      await expect(run(["arbitration", "instructions", "set", await instructionsFile("x".repeat(ARBITRATION_INSTRUCTIONS_MAX_CHARS + 1))])).rejects.toThrow("exit:2");
+      expect(stderr.join("\n")).toContain(`at most ${ARBITRATION_INSTRUCTIONS_MAX_CHARS}`);
+      expect(calls).toEqual([]);
+    });
+
+    it("reset empties the saved instructions with the other settings kept, and saves nothing when none are saved", async () => {
+      const calls = stubServer({
+        [`GET ${SETTINGS_URL}`]: () => jsonResponse({ configJson: { analysisEnabled: true, analystInstructions: VARIANT } }),
+        [`POST ${PLUGIN}/config`]: () => jsonResponse({ companyId: COMPANY_ID }),
+        [`POST ${PLUGIN}/data/instructions`]: () => jsonResponse(view("shipped", SHIPPED)),
+        [`GET ${ANALYST_FILE_URL}`]: () => jsonResponse({ path: "AGENTS.md", content: SHIPPED }),
+      });
+      await run(["arbitration", "instructions", "reset"]);
+      expect(calls[1]?.body).toEqual({ companyId: COMPANY_ID, configJson: { analysisEnabled: true, analystInstructions: "" } });
+      expect(stdout.join("\n")).toContain("Emptied the analyst's instructions");
+
+      stdout.length = 0;
+      const unchanged = stubServer({
+        [`GET ${SETTINGS_URL}`]: () => jsonResponse({ configJson: { analysisEnabled: true } }),
+        [`POST ${PLUGIN}/data/instructions`]: () => jsonResponse(view("shipped", SHIPPED, false)),
+      });
+      await run(["arbitration", "instructions", "reset"]);
+      expect(unchanged.map((call) => call.method)).toEqual(["GET", "POST"]);
+      expect(unchanged[1]?.url).toBe(`${PLUGIN}/data/instructions`);
+      expect(stdout.join("\n")).toContain("so nothing was saved");
     });
   });
 });

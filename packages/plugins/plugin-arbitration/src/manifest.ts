@@ -1,6 +1,13 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { ANALYST_AGENT_KEY, CONFIG_KEYS, PAGE_ROUTE, PLUGIN_ID } from "./constants.js";
-import { ANALYST_INSTRUCTIONS_MAX_CHARS, SHIPPED_ANALYST_INSTRUCTIONS } from "./instructions.js";
+import {
+  ANALYST_AGENT_KEY,
+  ANALYST_INSTRUCTIONS_ENTRY_FILE,
+  ANALYST_INSTRUCTIONS_MAX_CHARS,
+  CONFIG_KEYS,
+  PAGE_ROUTE,
+  PLUGIN_ID,
+} from "./constants.js";
+import { SHIPPED_ANALYST_INSTRUCTIONS } from "./instructions.js";
 
 export const ANALYST_MODEL = "claude-opus-5-5";
 export const ANALYST_EFFORT = "xhigh";
@@ -56,7 +63,7 @@ const manifest: PaperclipPluginManifestV1 = {
       [CONFIG_KEYS.analystInstructions]: {
         type: "string",
         title: "Analyst instructions",
-        description: "The Arbitration Analyst's instructions (its AGENTS.md), filled with the ones this plugin version ships. The plugin writes the saved text to the analyst when you save, when the plugin starts, and before each analysis or question, so an edit made on the analyst's own agent page is replaced. A saved text stays in force when the plugin is upgraded: empty this box and save to use the instructions the plugin ships.",
+        description: "The Arbitration Analyst's instructions (its AGENTS.md), filled with the ones this plugin version ships. The plugin writes the saved text to the analyst when you save, when the plugin starts, and before each analysis or question, so an edit made on the analyst's own agent page is replaced. A saved text stays in force when the plugin is upgraded: empty this box and save to use the instructions the plugin ships. The paperclipai arbitration instructions commands show, set and reset it from the command line.",
         default: SHIPPED_ANALYST_INSTRUCTIONS,
         maxLength: ANALYST_INSTRUCTIONS_MAX_CHARS,
       },
@@ -86,7 +93,7 @@ const manifest: PaperclipPluginManifestV1 = {
       status: "idle",
       budgetMonthlyCents: 0,
       instructions: {
-        entryFile: "AGENTS.md",
+        entryFile: ANALYST_INSTRUCTIONS_ENTRY_FILE,
         content: SHIPPED_ANALYST_INSTRUCTIONS,
       },
     },

@@ -267,7 +267,9 @@ deleted.
   the settings are saved, when the plugin starts and before each analysis or question
   (`ctx.agents.managed.setInstructions`), so an edit made on the analyst's own page is replaced. A saved text stays in
   force across upgrades; empty the box and save to use the shipped instructions again. A failed write refuses the
-  click with the reason; after a settings save it is only logged, and the next analysis writes again.
+  click with the reason; after a settings save it is only logged, and the next analysis writes again. The
+  `paperclipai arbitration instructions` commands show, set and reset this setting from the command line, and say
+  whether the analyst's file matches it (see **Command line**).
 
 Save the settings once for each company that uses Analyze: the plugin posts the analysis after the click, outside any
 request, and Paperclip allows that only for a company with saved plugin settings.
@@ -309,9 +311,18 @@ plugin through the same routes as the page. Each command takes `-C <company id>`
 | `paperclipai arbitration latest --state <state>` | The newest record in that state (`proposed` … `overruled` for decisions, `pending` or `ruled` for audits). `--kind`, `--review` and `--project` apply the page's filters too. No match exits 1; an unknown value exits 2. |
 | `paperclipai arbitration resolve <decision> --approve\|--flag [--response "<text>"]` | Records your review, as **Your review** does (`review` action). `--comment <prefix>` names one agreement. |
 | `paperclipai arbitration analyze <decision> [--wait] [--confirm-open]` | Starts an analysis, as **Analyze** does (`analyze` action). `--wait` listens to the `analyses.<company id>` stream and prints the analysis when it is posted: exit 0 done, 1 failed, 3 stopped waiting after 32 minutes. |
+| `paperclipai arbitration instructions show` | Prints the instructions the plugin writes to the analyst (`instructions` data key). Standard error says whether they are the settings' **Analyst instructions** or the shipped ones, and whether the analyst's `AGENTS.md` matches them. |
+| `paperclipai arbitration instructions set <file>` | Saves the file's text (`-` reads standard input) as **Analyst instructions** through the settings route the page uses (`POST /api/plugins/paperclip.arbitration/config`), keeping the other settings; the plugin then writes it to the analyst. An empty file or one over 100,000 characters exits 2; exit 1 when the analyst's file doesn't match afterwards. |
+| `paperclipai arbitration instructions reset` | Empties **Analyst instructions**, so the analyst gets the shipped instructions again; exit 1 when the analyst's file doesn't match afterwards. |
 
 `latest` reads the `latest` data key, which takes `kind`, `review`, `state` and `project` and returns the newest match,
 the number of matches and the record page's view.
+
+The `instructions` data key returns the instructions the plugin writes to the analyst (`instructions`), whether they
+are the settings' text (`source: "saved"`) or the shipped ones (`"shipped"`), the file they go to (`entryFile`), the
+settings' limit (`maxChars`) and the analyst (`analyst`, null until the first analysis creates it). It creates no
+analyst. The `instructions` commands compare its text with the analyst's file, read with
+`GET /api/agents/<id>/instructions-bundle/file?path=AGENTS.md`; saving the settings needs instance admin access.
 
 ## Build and install
 
