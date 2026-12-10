@@ -297,7 +297,7 @@ function AnalyzeControl({
         {children}
         <button
           type="button"
-          className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50"
+          className="rounded-md border border-transparent bg-primary px-2 py-1 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
           disabled={!allowed || starting}
           onClick={() => (confirmation ? setConfirming(true) : void start(false))}
         >
@@ -436,8 +436,8 @@ function ExchangeDetail({ route, companyId }: { route: Route; companyId: string 
       {analysis?.running && pollWhileRunning(true, streamConnected) ? (
         <RefreshWhileRunning analysisId={analysis.running.id} onTick={() => refresh()} />
       ) : null}
-      {analysis ? <AnalysisPanel analysis={analysis} entries={data?.entries ?? []} linkProps={(path) => navigation.linkProps(path)} /> : null}
       {record ? <ReviewPanel record={record} reviews={data?.reviews ?? []} onSaved={() => refresh()} /> : null}
+      {analysis ? <AnalysisPanel analysis={analysis} entries={data?.entries ?? []} linkProps={(path) => navigation.linkProps(path)} /> : null}
       {data ? (
         <div className="space-y-2">
           {exchangeNewestFirst(data.entries, analysis?.latest?.commentId ?? null).map((entry) => (

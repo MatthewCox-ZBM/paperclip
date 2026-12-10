@@ -95,8 +95,8 @@ and no agent is woken. A record's reviews go when its issue is deleted.
 
 ## Analysis
 
-On a decision's page, **Analyze** asks the plugin's own agent, the **Arbitration Analyst**, for a synopsis of the
-decision in three parts:
+On a decision's page, **Analyze** (the primary-coloured button beside the record's links) asks the plugin's own
+agent, the **Arbitration Analyst**, for a synopsis of the decision in three parts:
 
 1. **Problem encountered**: what the decision had to settle;
 2. **Rejected proposals**: each rejected proposal, what it recommended and why the verdict rejected it;
@@ -105,7 +105,7 @@ decision in three parts:
 
 The plugin posts the synopsis as the newest comment on the decision's issue, under its own first line
 (`**Decision analysis** of proposal 3 of 3 (decided, Option A), requested by a board user. …`), and shows it in an
-**Analysis** panel above **Your review**. The exchange leaves that comment out, except on a page opened on that
+**Analysis** panel below **Your review**. The exchange leaves that comment out, except on a page opened on that
 comment, where it carries an **Analysis** badge; each earlier analysis keeps its comment in the exchange at its own time,
 badged **Analysis (superseded)**. The panel says when the record changed after the analysis (a new proposal, an answer,
 an overrule), so it can be run again.
@@ -250,7 +250,8 @@ Upgrading from 0.2.0 adds capabilities, so the upgraded plugin waits for a board
 plugin's settings once for the company (see **Settings**). Upgrading from 0.3.x to 0.4.0 adds `events.subscribe` and
 migration `003_analysis_origin.sql`; an existing analyst keeps its runner, engine and command, because Paperclip
 applies a managed agent's declaration only when it creates or resets the agent. 0.4.1 changes only the record page's
-order and adds no capability.
+order and adds no capability. 0.4.2 changes only the record page's look and order (the **Analyze** button takes the
+primary colour, and **Your review** moves above the **Analysis** panel) and adds no capability.
 
 ## Test
 
