@@ -23,6 +23,7 @@ import {
   analysisBadgeLabel,
   analysisFailureText,
   detailPath,
+  exchangeNewestFirst,
   failureText,
   formatTime,
   listPath,
@@ -439,7 +440,7 @@ function ExchangeDetail({ route, companyId }: { route: Route; companyId: string 
       {record ? <ReviewPanel record={record} reviews={data?.reviews ?? []} onSaved={() => refresh()} /> : null}
       {data ? (
         <div className="space-y-2">
-          {data.entries.map((entry) => (
+          {exchangeNewestFirst(data.entries, analysis?.latest?.commentId ?? null).map((entry) => (
             <Entry
               key={entry.id}
               entry={entry}

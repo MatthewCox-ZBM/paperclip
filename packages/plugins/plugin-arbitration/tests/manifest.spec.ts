@@ -53,7 +53,7 @@ describe("the analyst agent and the settings form", () => {
 
   it("subscribes to issue events for Automatic Analysis, a capability a board user approves on upgrade", () => {
     expect(manifest.capabilities).toContain("events.subscribe");
-    expect(manifest.version).toBe("0.4.0");
+    expect(manifest.version).toBe("0.4.1");
   });
 });
 

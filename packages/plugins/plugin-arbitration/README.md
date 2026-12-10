@@ -69,10 +69,11 @@ The **Arbitration** page (`/<company>/arbitration`, linked from the sidebar) lis
   "Flagged 1, 3", "Agreed with the reviewer (finding)"), its subject items, the holder issue's status and the last
   activity.
 
-Select a record to see its exchange: the holder issue's description and every comment, oldest first, each with its
-author, its time, a link to the run that wrote it and its step badge when the comment carries the contract's labels. An
-agreement opens on the item issue's thread with the agreement comment highlighted. Links lead to the holder issue and
-the subject item's issue.
+Select a record to see its exchange: every comment, newest first, then the holder issue's description last, each with
+its author, its time, a link to the run that wrote it and its step badge when the comment carries the contract's labels.
+On a decided record the first entry is the Arbiter's verdict: the current analysis shows in the **Analysis** panel
+only, even when it was posted after the verdict (see **Analysis**). An agreement opens on the item issue's thread with
+the agreement comment highlighted. Links lead to the holder issue and the subject item's issue.
 
 ## Reviews
 
@@ -104,9 +105,10 @@ decision in three parts:
 
 The plugin posts the synopsis as the newest comment on the decision's issue, under its own first line
 (`**Decision analysis** of proposal 3 of 3 (decided, Option A), requested by a board user. …`), and shows it in an
-**Analysis** panel above **Your review**. In the exchange the comment carries an **Analysis** badge; each earlier
-analysis keeps its comment, badged **Analysis (superseded)**. The panel says when the record changed after the
-analysis (a new proposal, an answer, an overrule), so it can be run again.
+**Analysis** panel above **Your review**. The exchange leaves that comment out, except on a page opened on that
+comment, where it carries an **Analysis** badge; each earlier analysis keeps its comment in the exchange at its own time,
+badged **Analysis (superseded)**. The panel says when the record changed after the analysis (a new proposal, an answer,
+an overrule), so it can be run again.
 
 ### What a click does
 
@@ -247,7 +249,8 @@ once.
 Upgrading from 0.2.0 adds capabilities, so the upgraded plugin waits for a board user to approve them. Then save the
 plugin's settings once for the company (see **Settings**). Upgrading from 0.3.x to 0.4.0 adds `events.subscribe` and
 migration `003_analysis_origin.sql`; an existing analyst keeps its runner, engine and command, because Paperclip
-applies a managed agent's declaration only when it creates or resets the agent.
+applies a managed agent's declaration only when it creates or resets the agent. 0.4.1 changes only the record page's
+order and adds no capability.
 
 ## Test
 
