@@ -35,9 +35,18 @@ import {
   type AnalysisView,
   type DecisionAnalysis,
 } from "./analysis.js";
-import { ACTION_KEYS, ANALYST_AGENT_KEY, CONFIG_KEYS, DATA_KEYS, PLUGIN_ID, analysisStreamChannel } from "./constants.js";
+import {
+  ACTION_KEYS,
+  ANALYST_AGENT_KEY,
+  ANALYST_INSTRUCTIONS_ENTRY_FILE,
+  ANALYST_INSTRUCTIONS_MAX_CHARS,
+  CONFIG_KEYS,
+  DATA_KEYS,
+  PLUGIN_ID,
+  analysisStreamChannel,
+} from "./constants.js";
 import { AGREEMENT_ID_LENGTH, oneOf } from "./contract.js";
-import { SHIPPED_ANALYST_INSTRUCTIONS, analystInstructions } from "./instructions.js";
+import { SHIPPED_ANALYST_INSTRUCTIONS, savedAnalystInstructions } from "./instructions.js";
 import { analysisAuthorship, buildAnalysisMessage, buildQuestionMessage, entriesSince, type AnalysisAuthorship } from "./messages.js";
 import {
   CONVERSATION_ENDED_ACTIVITY_ACTION,
@@ -88,6 +97,7 @@ import type {
   AskResult,
   EndConversationResult,
   ExchangeView,
+  InstructionsView,
   LatestView,
   ProjectOption,
   RecordsView,
@@ -102,6 +112,8 @@ interface CompanySettings {
   automatic: boolean;
   /** The analyst's instructions the company's saved settings give. */
   instructions: string;
+  /** Whether those are the settings' own text rather than the shipped instructions. */
+  instructionsSaved: boolean;
 }
 
 const companySettings = new Map<string, CompanySettings>();
@@ -637,6 +649,21 @@ async function writeAnalystInstructions(ctx: PluginContext, companyId: string): 
   }
 }
 
+/** The instructions the plugin writes to the company's analyst, their source, and the analyst; creates no analyst. */
+async function loadInstructions(ctx: PluginContext, params: Record<string, unknown>): Promise<InstructionsView> {
+  const companyId = requiredString(params, "companyId");
+  const settings = companySettings.get(companyId);
+  const { agent, lookupRefusal } = await readAnalyst(ctx, companyId);
+  if (lookupRefusal) throw new Error(lookupRefusal);
+  return {
+    source: settings?.instructionsSaved ? "saved" : "shipped",
+    instructions: settings?.instructions ?? SHIPPED_ANALYST_INSTRUCTIONS,
+    entryFile: ANALYST_INSTRUCTIONS_ENTRY_FILE,
+    maxChars: ANALYST_INSTRUCTIONS_MAX_CHARS,
+    analyst: agent ? { id: agent.id, name: agent.name, status: agent.status } : null,
+  };
+}
+
 async function readyAnalyst(ctx: PluginContext, companyId: string): Promise<Agent> {
   const reconciled = (await ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, companyId)).agent;
   if (!reconciled) throw new Error("Paperclip didn't create the Arbitration Analyst for this company");
@@ -959,6 +986,7 @@ const plugin = definePlugin({
     ctx.data.register(DATA_KEYS.records, (params) => loadRecords(ctx, stores, params));
     ctx.data.register(DATA_KEYS.exchange, (params) => loadExchange(ctx, stores, params));
     ctx.data.register(DATA_KEYS.latest, (params) => loadLatest(ctx, stores, params));
+    ctx.data.register(DATA_KEYS.instructions, (params) => loadInstructions(ctx, params));
     ctx.actions.register(ACTION_KEYS.review, (params, context) => recordReview(ctx, stores, params, context));
     ctx.actions.register(ACTION_KEYS.analyze, (params, context) => startAnalysis(ctx, stores, params, context));
     ctx.actions.register(ACTION_KEYS.ask, (params, context) => askQuestion(ctx, stores, params, context));
@@ -987,10 +1015,12 @@ const plugin = definePlugin({
   async onConfigChanged(config, context) {
     const companyId = context?.companyId;
     if (!companyId) return;
+    const saved = savedAnalystInstructions(config);
     companySettings.set(companyId, {
       analysis: analysisEnabled(config),
       automatic: automaticAnalysisEnabled(config),
-      instructions: analystInstructions(config),
+      instructions: saved ?? SHIPPED_ANALYST_INSTRUCTIONS,
+      instructionsSaved: saved !== null,
     });
     if (!pluginContext) return;
     try {

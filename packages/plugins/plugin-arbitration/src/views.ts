@@ -1,4 +1,4 @@
-import type { AnalysisOrigin, AnalysisStatus, AnalysisView } from "./analysis.js";
+import type { AnalysisOrigin, AnalysisStatus, AnalysisView, AnalystSummary } from "./analysis.js";
 import type { ConversationView } from "./questions.js";
 import type { AgentSummary, ExchangeEntry, RecordRow } from "./records.js";
 import type { DecisionReview, ReviewStatus } from "./reviews.js";
@@ -37,6 +37,22 @@ export interface LatestView {
   matches: number;
   record: ReviewedRecord | null;
   exchange: ExchangeView | null;
+}
+
+/**
+ * The `instructions` data key: the instructions the plugin writes to the
+ * company's analyst, where they come from, and the analyst they go to.
+ */
+export interface InstructionsView {
+  /** `saved`: the settings' Analyst instructions; `shipped`: the box is empty or the settings aren't saved, so the analyst gets the instructions this plugin version ships. */
+  source: "saved" | "shipped";
+  instructions: string;
+  /** The analyst's file the plugin writes them to. */
+  entryFile: string;
+  /** The longest instructions the settings accept. */
+  maxChars: number;
+  /** The company's analyst, or null before the first analysis creates it (the plugin writes the instructions then). */
+  analyst: AnalystSummary | null;
 }
 
 export interface ReviewResult {

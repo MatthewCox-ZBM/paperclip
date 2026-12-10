@@ -4,6 +4,7 @@ export const DATA_KEYS = {
   records: "records",
   exchange: "exchange",
   latest: "latest",
+  instructions: "instructions",
 } as const;
 export const ACTION_KEYS = {
   review: "review",
@@ -12,6 +13,10 @@ export const ACTION_KEYS = {
   endConversation: "end-conversation",
 } as const;
 export const ANALYST_AGENT_KEY = "analyst";
+/** The analyst's instructions file, which the settings' Analyst instructions replace. */
+export const ANALYST_INSTRUCTIONS_ENTRY_FILE = "AGENTS.md";
+/** The longest instructions the settings form accepts. */
+export const ANALYST_INSTRUCTIONS_MAX_CHARS = 100_000;
 export const CONFIG_KEYS = {
   analysisEnabled: "analysisEnabled",
   automaticAnalysis: "automaticAnalysis",
