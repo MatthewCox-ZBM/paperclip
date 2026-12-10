@@ -162,8 +162,14 @@ export interface TestHarness {
   listConnectorTools(appSlug: string, connection?: Partial<ConnectorToolListConnection>): Promise<ConnectorToolDescriptor[]>;
   /** Read raw in-memory state for assertions. */
   getState(input: ScopeKey): unknown;
-  /** Simulate a streaming event arriving for an active session. */
-  simulateSessionEvent(sessionId: string, event: Omit<AgentSessionEvent, "sessionId">): void;
+  /**
+   * Simulate a streaming event arriving for an active session. `companyId`
+   * defaults to the session's company, as the host sends it.
+   */
+  simulateSessionEvent(
+    sessionId: string,
+    event: Omit<AgentSessionEvent, "sessionId" | "companyId"> & { companyId?: string },
+  ): void;
   logs: TestHarnessLogEntry[];
   activity: Array<{ message: string; entityType?: string; entityId?: string; metadata?: Record<string, unknown> }>;
   /** Startup stages reported through `ctx.environmentTasks.reportStartupStage`, in order. */
@@ -2818,7 +2824,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     simulateSessionEvent(sessionId, event) {
       const cb = sessionEventCallbacks.get(sessionId);
       if (!cb) throw new Error(`No active session event callback for session: ${sessionId}`);
-      cb({ ...event, sessionId });
+      cb({ ...event, sessionId, companyId: event.companyId ?? sessions.get(sessionId)?.companyId ?? "" });
     },
     logs,
     activity,

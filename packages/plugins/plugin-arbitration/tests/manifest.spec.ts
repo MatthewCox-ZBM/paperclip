@@ -53,7 +53,22 @@ describe("the analyst agent and the settings form", () => {
 
   it("subscribes to issue events for Automatic Analysis, a capability a board user approves on upgrade", () => {
     expect(manifest.capabilities).toContain("events.subscribe");
-    expect(manifest.version).toBe("0.4.2");
+  });
+
+  it("is released as 0.5.0 with the same capabilities as 0.4.2, so the reload needs no approval", () => {
+    expect(manifest.version).toBe("0.5.0");
+    expect([...manifest.capabilities].sort()).toEqual([
+      "activity.log.write", "agent.sessions.close", "agent.sessions.create", "agent.sessions.send", "agents.managed", "agents.read",
+      "database.namespace.migrate", "database.namespace.read", "database.namespace.write", "events.subscribe", "issue.comments.create",
+      "issue.comments.read", "issues.read", "projects.read", "ui.page.register", "ui.sidebar.register",
+    ]);
+  });
+
+  it("gives the analyst the answering rules every question message carries", async () => {
+    const { ANSWERING_RULES } = await import("../src/questions.js");
+    const instructions = (manifest.agents![0].instructions?.content ?? "").replace(/\n  /g, " ");
+    expect(instructions).toContain("## Questions");
+    for (const rule of ANSWERING_RULES) expect(instructions).toContain(rule);
   });
 });
 
@@ -73,11 +88,19 @@ describe("database migrations", () => {
   });
 
   it("create the reviews table, then the analyses table with at most one running analysis per issue, then record each analysis's origin", () => {
-    expect(files).toEqual(["001_decision_reviews.sql", "002_decision_analyses.sql", "003_analysis_origin.sql"]);
+    expect(files).toEqual(["001_decision_reviews.sql", "002_decision_analyses.sql", "003_analysis_origin.sql", "004_analysis_conversations.sql"]);
     expect(readFileSync(new URL(files[2], dir), "utf8")).toContain(`ALTER TABLE ${namespace}.decision_analyses ADD COLUMN origin`);
     expect(readFileSync(new URL(files[0], dir), "utf8")).toContain(`CREATE TABLE ${namespace}.decision_reviews`);
     const analyses = readFileSync(new URL(files[1], dir), "utf8");
     expect(analyses).toContain(`CREATE TABLE ${namespace}.decision_analyses`);
     expect(analyses).toContain(`ON ${namespace}.decision_analyses (issue_id) WHERE status = 'running'`);
+  });
+
+  it("then keep each analysis's conversation, marking the ones earlier versions closed, and add one running question per issue", () => {
+    const sql = readFileSync(new URL(files[3], dir), "utf8");
+    expect(sql).toContain(`ALTER TABLE ${namespace}.decision_analyses ADD COLUMN conversation_closed_at timestamptz, ADD COLUMN adapter_session_id text, ADD COLUMN workspace_cwd text;`);
+    expect(sql).toContain(`UPDATE ${namespace}.decision_analyses SET conversation_closed_at = COALESCE(finished_at, created_at) WHERE status = 'done';`);
+    expect(sql).toContain(`CREATE TABLE ${namespace}.analysis_questions`);
+    expect(sql).toContain(`ON ${namespace}.analysis_questions (issue_id) WHERE status = 'running'`);
   });
 });

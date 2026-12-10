@@ -27,6 +27,17 @@ vi.mock("../services/heartbeat.js", () => ({
 }));
 
 import { buildHostServices } from "../services/plugin-host-services.js";
+import { createPluginWorkerHandle } from "../services/plugin-worker-manager.js";
+import { createHostClientHandlers, type HostServices } from "@paperclipai/plugin-sdk";
+import type { PaperclipPluginManifestV1 } from "@paperclipai/shared";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SESSION_EVENT_WORKER_ENTRYPOINT = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "fixtures",
+  "plugin-worker-session-event-scope.cjs",
+);
 
 function createEventBusStub() {
   return {
@@ -56,11 +67,14 @@ function createSessionLookupDb(session: {
   } as never;
 }
 
-function createRunRedactionDb(session: Parameters<typeof createSessionLookupDb>[0]) {
-  let contextSnapshot: unknown = {};
+function createRunRedactionDb(
+  session: Parameters<typeof createSessionLookupDb>[0],
+  run: { sessionIdAfter?: string | null; contextSnapshot?: unknown } = {},
+) {
+  let contextSnapshot: unknown = run.contextSnapshot ?? {};
   const db = {
     select: () => ({ from: (table: unknown) => {
-      const rows = () => table === heartbeatRuns ? [{ contextSnapshot }] : [session];
+      const rows = () => table === heartbeatRuns ? [{ contextSnapshot, sessionIdAfter: run.sessionIdAfter ?? null }] : [session];
       const query = { where: () => query, for: () => query,
         then: (resolve: (value: unknown[]) => unknown) => Promise.resolve(rows()).then(resolve) };
       return query;
@@ -125,7 +139,7 @@ describe("plugin agent sessions", () => {
         payload: { runId: "run-1", status: "succeeded", finalText: `done ${secret}` } });
       await vi.waitFor(() => expect(notifyWorker).toHaveBeenCalledOnce());
       expect(notifyWorker).toHaveBeenCalledWith("agents.sessions.event", {
-        sessionId: session.id, runId: "run-1", seq: 0, eventType: "error", stream: "system",
+        sessionId: session.id, companyId: session.companyId, runId: "run-1", seq: 0, eventType: "error", stream: "system",
         message: "Run event delivery unavailable", payload: { reason: "delivery_unavailable" },
       });
       expect(JSON.stringify(notifyWorker.mock.calls)).not.toContain(secret);
@@ -253,5 +267,93 @@ describe("plugin agent sessions", () => {
     ));
 
     services.dispose();
+  });
+
+  it("ends a run's session events with the company, the adapter's session id and the run's folder", async () => {
+    const session = { id: "session-1", companyId: "company-1", agentId: "agent-1", taskKey: "plugin:paperclip.gateway:session:session-1" };
+    const db = createRunRedactionDb(session, {
+      sessionIdAfter: "provider-session-1",
+      contextSnapshot: { paperclipWorkspace: { cwd: "/srv/paperclip/workspaces/agent-1" } },
+    });
+    mockWakeup.mockResolvedValue({ id: "run-1" });
+    const notifyWorker = vi.fn();
+    const services = buildHostServices(db as never, "plugin-record-id", "paperclip.gateway", createEventBusStub(), notifyWorker);
+    try {
+      await services.agentSessions.sendMessage({ sessionId: session.id, companyId: session.companyId, prompt: "synthetic" });
+      publishLiveEvent({ companyId: session.companyId, type: "heartbeat.run.event", payload: { runId: "run-1", seq: 1, message: "working" } });
+      await vi.waitFor(() => expect(notifyWorker).toHaveBeenCalledOnce());
+      expect(notifyWorker.mock.calls[0][1]).toMatchObject({ companyId: session.companyId, eventType: "chunk" });
+      expect(notifyWorker.mock.calls[0][1]).not.toHaveProperty("adapterSessionId");
+      publishLiveEvent({ companyId: session.companyId, type: "heartbeat.run.status", payload: { runId: "run-1", status: "running" } });
+      await vi.waitFor(() => expect(notifyWorker).toHaveBeenCalledTimes(2));
+      expect(notifyWorker.mock.calls[1][1]).toMatchObject({ companyId: session.companyId, eventType: "status" });
+      publishLiveEvent({ companyId: session.companyId, type: "heartbeat.run.status", payload: { runId: "run-1", status: "succeeded", finalText: "reply" } });
+      await vi.waitFor(() => expect(notifyWorker).toHaveBeenCalledTimes(3));
+      expect(notifyWorker.mock.calls[2][1]).toMatchObject({
+        sessionId: session.id,
+        companyId: session.companyId,
+        runId: "run-1",
+        eventType: "done",
+        message: "reply",
+        adapterSessionId: "provider-session-1",
+        workspaceCwd: "/srv/paperclip/workspaces/agent-1",
+      });
+    } finally { services.dispose(); }
+  });
+
+  it("ends a run's session events with null session fields when the run row has none", async () => {
+    const session = { id: "session-1", companyId: "company-1", agentId: "agent-1", taskKey: "plugin:paperclip.gateway:session:session-1" };
+    mockWakeup.mockResolvedValue({ id: "run-1" });
+    const notifyWorker = vi.fn();
+    const services = buildHostServices(createRunRedactionDb(session) as never, "plugin-record-id", "paperclip.gateway", createEventBusStub(), notifyWorker);
+    try {
+      await services.agentSessions.sendMessage({ sessionId: session.id, companyId: session.companyId, prompt: "synthetic" });
+      publishLiveEvent({ companyId: session.companyId, type: "heartbeat.run.status", payload: { runId: "run-1", status: "failed" } });
+      await vi.waitFor(() => expect(notifyWorker).toHaveBeenCalledOnce());
+      expect(notifyWorker.mock.calls[0][1]).toMatchObject({
+        companyId: session.companyId, eventType: "error", message: "Run failed", adapterSessionId: null, workspaceCwd: null,
+      });
+    } finally { services.dispose(); }
+  });
+
+  it("scopes each session event to the session's company, so its callback's database calls pass while an issue event's invocation is open", async () => {
+    const session = { id: "session-1", companyId: "company-1", agentId: "agent-1", taskKey: "plugin:paperclip.arbitration:session:analysis-1" };
+    const manifest: PaperclipPluginManifestV1 = {
+      id: "paperclip.arbitration", apiVersion: 1, version: "1.0.0", displayName: "Arbitration", description: "Test",
+      author: "Paperclip", categories: ["ui"], capabilities: ["database.namespace.read"], entrypoints: { worker: "dist/worker.js" },
+    };
+    const dbQuery = vi.fn(async () => ({ rows: [] }));
+    const handle = createPluginWorkerHandle(manifest.id, {
+      entrypointPath: SESSION_EVENT_WORKER_ENTRYPOINT,
+      manifest,
+      config: {},
+      instanceInfo: { instanceId: "instance-1", hostVersion: "1.0.0" },
+      apiVersion: 1,
+      hostHandlers: createHostClientHandlers({
+        pluginId: manifest.id,
+        capabilities: manifest.capabilities,
+        services: { db: { query: dbQuery } } as unknown as HostServices,
+      }),
+    });
+    await handle.start();
+    mockWakeup.mockResolvedValue({ id: "run-1" });
+    const services = buildHostServices(
+      createRunRedactionDb(session) as never, "plugin-record-id", manifest.id, createEventBusStub(),
+      (method, params) => handle.notify(method, params),
+    );
+    try {
+      handle.notify("onEvent", { event: {
+        eventId: "event-1", eventType: "issue.updated", occurredAt: "2026-12-10T00:00:00.000Z",
+        companyId: session.companyId, entityId: "issue-1", entityType: "issue", payload: {},
+      } });
+      await services.agentSessions.sendMessage({ sessionId: session.id, companyId: session.companyId, prompt: "synthetic" });
+      publishLiveEvent({ companyId: session.companyId, type: "heartbeat.run.status",
+        payload: { runId: "run-1", status: "succeeded", finalText: "reply" } });
+      await vi.waitFor(() => expect(dbQuery).toHaveBeenCalledOnce(), { timeout: 3_000 });
+      expect(dbQuery).toHaveBeenCalledWith({ sql: "SELECT 1", params: [] });
+    } finally {
+      services.dispose();
+      await handle.stop().catch(() => undefined);
+    }
   });
 });

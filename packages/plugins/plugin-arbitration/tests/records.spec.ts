@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  KIND_FILTERS,
+  RECORD_STATES,
   agentSummaries,
   exchangeEntries,
   holderRecords,
+  matchesKindFilter,
   matchesProject,
   recordKind,
   sortRows,
@@ -122,5 +125,15 @@ describe("exchangeEntries", () => {
     const deleted = comment({ id: "gone", issueId: "d1", body: "secret", deletedAt: new Date() });
     const entry = exchangeEntries(decisionIssue, [deleted], agents, null)[1];
     expect(entry).toMatchObject({ deleted: true, body: "" });
+  });
+});
+
+describe("the Kind filter and record states the page and latest share", () => {
+  it("lists all and each record kind, and every decision and audit state", () => {
+    expect(KIND_FILTERS).toEqual(["all", "decision", "audit", "agreement"]);
+    expect(RECORD_STATES).toEqual(["proposed", "decided", "rejected", "reserved", "exhausted", "developer", "answered", "overruled", "pending", "ruled"]);
+    expect(matchesKindFilter({ kind: "audit" }, "all")).toBe(true);
+    expect(matchesKindFilter({ kind: "audit" }, "audit")).toBe(true);
+    expect(matchesKindFilter({ kind: "audit" }, "decision")).toBe(false);
   });
 });

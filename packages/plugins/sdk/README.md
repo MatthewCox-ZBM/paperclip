@@ -1418,6 +1418,8 @@ await ctx.agents.sessions.close(session.sessionId, companyId);
 
 Requires capabilities: `agent.sessions.create`, `agent.sessions.list`, `agent.sessions.send`, `agent.sessions.close`.
 
+Every event carries the session's `companyId`. The host scopes the notification to that company, so the `onEvent` callback runs inside the company's invocation and its host calls, `ctx.db` calls included, pass the invocation-scope check like an event handler's. The `done` or `error` event that ends a run also carries `adapterSessionId`, the adapter's own session id the run left (the run's `sessionIdAfter`; for `claude_local`, the Claude Code conversation id), and `workspaceCwd`, the folder Paperclip ran the agent in. Either is null when the run didn't record it.
+
 Exported types: `AgentSession`, `AgentSessionEvent`, `AgentSessionSendResult`, `PluginAgentSessionsClient`.
 
 ## Testing utilities

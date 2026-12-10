@@ -1925,6 +1925,12 @@ export interface AgentSession {
  */
 export interface AgentSessionEvent {
   sessionId: string;
+  /**
+   * The session's company. The host scopes the notification to it, so the
+   * `onEvent` callback runs inside that company's invocation and its host
+   * calls (database calls included) pass the invocation-scope check.
+   */
+  companyId: string;
   runId: string;
   seq: number;
   /** The kind of event: "chunk" for output data, "status" for run state changes, "done" for end-of-stream, "error" for failures. */
@@ -1936,6 +1942,17 @@ export interface AgentSessionEvent {
    */
   message: string | null;
   payload: Record<string, unknown> | null;
+  /**
+   * On the `done` or `error` event that ends the run: the adapter's own
+   * session id the run left (the run's `sessionIdAfter`; for `claude_local`,
+   * the Claude Code conversation id), or null. Absent on other events.
+   */
+  adapterSessionId?: string | null;
+  /**
+   * On the `done` or `error` event that ends the run: the folder Paperclip ran
+   * the agent in (the run's workspace), or null. Absent on other events.
+   */
+  workspaceCwd?: string | null;
 }
 
 /**

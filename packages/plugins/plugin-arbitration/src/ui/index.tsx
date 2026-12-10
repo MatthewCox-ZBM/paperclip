@@ -12,32 +12,34 @@ import {
   type PluginPageProps,
   type PluginSidebarProps,
 } from "@paperclipai/plugin-sdk/ui";
-import type { AnalysisBadge, AnalysisView } from "../analysis.js";
+import { CONVERSATION_ENDED, type AnalysisBadge, type AnalysisView } from "../analysis.js";
 import { ACTION_KEYS, DATA_KEYS, PAGE_ROUTE, analysisStreamChannel } from "../constants.js";
-import type { ExchangeEntry } from "../records.js";
-import type { DecisionReview, ReviewVerdict } from "../reviews.js";
+import type { AnalysisQuestion, ConversationView } from "../questions.js";
+import { matchesKindFilter, type ExchangeEntry, type KindFilter } from "../records.js";
+import { matchesReviewFilter, type DecisionReview, type ReviewFilter, type ReviewVerdict } from "../reviews.js";
 import type { AnalysisStreamEvent, ExchangeView, RecordsView, ReviewedRecord } from "../views.js";
 import {
   ANALYSIS_REFRESH_MS,
   KIND_LABELS,
+  TERMINAL_COMMAND_NOTE,
   analysisBadgeLabel,
   analysisFailureText,
+  analysisOfComment,
   detailPath,
   exchangeNewestFirst,
   failureText,
   formatTime,
   listPath,
-  matchesReviewFilter,
   originLabel,
   outcome,
   pollWhileRunning,
+  questionBlocker,
+  questionFailureText,
   readRoute,
   reviewBadge,
   snapshotLabel,
   stepLabel,
   streamEventConcernsRecord,
-  type KindFilter,
-  type ReviewFilter,
   type Route,
 } from "./presentation.js";
 
@@ -57,7 +59,7 @@ function RecordsList({ route }: { route: Route }) {
   const navigation = useHostNavigation();
   const { data, loading, error, refresh } = usePluginData<RecordsView>(DATA_KEYS.records, { project: route.project });
   const rows = (data?.rows ?? []).filter(
-    (row) => (route.kind === "all" || row.kind === route.kind) && matchesReviewFilter(row.review.state, route.review),
+    (row) => matchesKindFilter(row, route.kind) && matchesReviewFilter(row.review.state, route.review),
   );
   const agentNames = new Map((data?.agents ?? []).map((agent) => [agent.id, agent.name]));
   return (
@@ -154,7 +156,17 @@ function runPath(agentId: string, runId: string): string {
   return `/agents/${agentId}/runs/${runId}`;
 }
 
-function Entry({ entry, analysisBadge, linkProps }: { entry: ExchangeEntry; analysisBadge: AnalysisBadge | null; linkProps: LinkPropsFor }) {
+function Entry({
+  entry,
+  analysisBadge,
+  linkProps,
+  children,
+}: {
+  entry: ExchangeEntry;
+  analysisBadge: AnalysisBadge | null;
+  linkProps: LinkPropsFor;
+  children?: ReactNode;
+}) {
   const step = stepLabel(entry);
   const analysis = analysisBadge ? analysisBadgeLabel(analysisBadge) : null;
   const author = entry.authorType === "agent"
@@ -176,6 +188,7 @@ function Entry({ entry, analysisBadge, linkProps }: { entry: ExchangeEntry; anal
         ) : null}
       </div>
       {entry.deleted ? <Message>This comment was deleted.</Message> : <MarkdownBlock content={entry.body} />}
+      {children}
     </section>
   );
 }
@@ -337,8 +350,131 @@ function RefreshWhileRunning({ analysisId, onTick }: { analysisId: string; onTic
   return null;
 }
 
-function AnalysisPanel({ analysis, entries, linkProps }: { analysis: AnalysisView; entries: ExchangeEntry[]; linkProps: LinkPropsFor }) {
+function QuestionThread({ questions, agentId, linkProps }: { questions: AnalysisQuestion[]; agentId: string; linkProps: LinkPropsFor }) {
+  if (questions.length === 0) return null;
+  return (
+    <ol className="space-y-2" aria-label="Questions about this analysis">
+      {questions.map((question) => (
+        <li key={question.id} className="space-y-2 rounded-md border px-3 py-2 text-sm">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">Question</span>
+            <span>{formatTime(question.createdAt)}</span>
+            {question.runId ? <a className="underline" {...linkProps(runPath(agentId, question.runId))}>Run {question.runId.slice(0, 8)}</a> : null}
+          </div>
+          <div className="whitespace-pre-wrap">{question.question}</div>
+          {question.status === "running" ? <Message>Answering…</Message> : null}
+          {question.status === "done" && question.answer ? <MarkdownBlock content={question.answer} /> : null}
+          {question.status === "failed" || question.status === "interrupted" ? <ErrorMessage message={questionFailureText(question)} /> : null}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function TerminalCommand({ command }: { command: string }) {
+  const [copy, setCopy] = useState<"copied" | "refused" | null>(null);
+  async function copyCommand() {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopy("copied");
+    } catch {
+      setCopy("refused");
+    }
+  }
+  return (
+    <div className="space-y-1 text-sm">
+      <div className="font-medium">Continue in your terminal</div>
+      <div className="flex flex-wrap items-center gap-2">
+        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-md border bg-muted/35 px-2 py-1 font-mono text-xs">{command}</code>
+        <button type="button" className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50" onClick={() => void copyCommand()}>
+          {copy === "copied" ? "Copied" : "Copy"}
+        </button>
+      </div>
+      {copy === "refused" ? <ErrorMessage message="The browser refused the clipboard: select the command and copy it." /> : null}
+      <div className="text-xs text-muted-foreground">{TERMINAL_COMMAND_NOTE}</div>
+    </div>
+  );
+}
+
+function AskBox({ issueId, conversation, onChange }: { issueId: string; conversation: ConversationView; onChange: () => void }) {
+  const ask = usePluginAction(ACTION_KEYS.ask);
+  const end = usePluginAction(ACTION_KEYS.endConversation);
+  const [question, setQuestion] = useState("");
+  const [busy, setBusy] = useState<"ask" | "end" | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const reason = conversation.ask.reason ?? questionBlocker(question);
+  async function act(kind: "ask" | "end") {
+    setBusy(kind);
+    setFailure(null);
+    try {
+      if (kind === "ask") {
+        await ask({ issueId, analysisId: conversation.analysisId, question });
+        setQuestion("");
+      } else {
+        await end({ issueId, analysisId: conversation.analysisId });
+      }
+    } catch (cause) {
+      setFailure(failureText(cause));
+    } finally {
+      setBusy(null);
+      onChange();
+    }
+  }
+  if (!conversation.open) return <Message>{CONVERSATION_ENDED}</Message>;
+  return (
+    <div className="space-y-2">
+      <textarea
+        aria-label="Question for the analyst"
+        className="w-full rounded-md border bg-background px-2 py-1 text-sm"
+        rows={3}
+        placeholder="Ask the analyst about this decision and its analysis"
+        value={question}
+        disabled={!conversation.ask.allowed || busy !== null}
+        onChange={(event) => setQuestion(event.target.value)}
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="rounded-md border border-transparent bg-primary px-2 py-1 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
+          disabled={reason !== null || busy !== null}
+          onClick={() => void act("ask")}
+        >
+          {busy === "ask" ? "Asking…" : "Ask"}
+        </button>
+        <button
+          type="button"
+          className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50 disabled:pointer-events-none disabled:opacity-50"
+          disabled={!conversation.end.allowed || busy !== null}
+          onClick={() => void act("end")}
+        >
+          {busy === "end" ? "Ending…" : "End conversation"}
+        </button>
+        {reason ? <span className="text-xs text-muted-foreground">{reason}</span> : null}
+      </div>
+      <div className="text-xs text-muted-foreground">Answers are saved only in this plugin: nothing is posted on the issue and no agent is woken.</div>
+      {failure ? <ErrorMessage message={failure} /> : null}
+    </div>
+  );
+}
+
+function AnalysisPanel({
+  issueId,
+  analysis,
+  conversation,
+  entries,
+  linkProps,
+  onChange,
+}: {
+  issueId: string;
+  analysis: AnalysisView;
+  conversation: ConversationView | null;
+  entries: ExchangeEntry[];
+  linkProps: LinkPropsFor;
+  onChange: () => void;
+}) {
   const { latest, running, lastFailure } = analysis;
+  const current = latest && conversation?.analysisId === latest.id ? conversation : null;
+  const command = latest ? current?.terminalCommands[latest.id] ?? null : null;
   if (!latest && !running && !lastFailure) return null;
   const comment = latest?.commentId ? entries.find((entry) => entry.id === latest.commentId) ?? null : null;
   return (
@@ -362,6 +498,13 @@ function AnalysisPanel({ analysis, entries, linkProps }: { analysis: AnalysisVie
       ) : null}
       {latest ? (
         comment && !comment.deleted ? <MarkdownBlock content={comment.body} /> : <Message>The analysis comment is no longer on the issue.</Message>
+      ) : null}
+      {latest && current ? (
+        <div className="space-y-3 border-t pt-3">
+          <QuestionThread questions={current.threads[latest.id] ?? []} agentId={latest.agentId} linkProps={linkProps} />
+          <AskBox issueId={issueId} conversation={current} onChange={onChange} />
+          {command ? <TerminalCommand command={command} /> : null}
+        </div>
       ) : null}
     </section>
   );
@@ -394,7 +537,9 @@ function ExchangeDetail({ route, companyId }: { route: Route; companyId: string 
   const { data, loading, error, refresh } = usePluginData<ExchangeView>(DATA_KEYS.exchange, params);
   const record = data?.record ?? null;
   const analysis = data?.analysis ?? null;
-  const streamConnected = useAnalysisStream(companyId, record?.issueId ?? null, Boolean(analysis?.running), refresh);
+  const conversation = data?.conversation ?? null;
+  const runningId = analysis?.running?.id ?? conversation?.running?.id ?? null;
+  const streamConnected = useAnalysisStream(companyId, record?.issueId ?? null, runningId !== null, refresh);
   const result = record ? outcome(record) : null;
   const recordLinks = record ? (
     <>
@@ -433,21 +578,42 @@ function ExchangeDetail({ route, companyId }: { route: Route; companyId: string 
           )}
         </div>
       ) : null}
-      {analysis?.running && pollWhileRunning(true, streamConnected) ? (
-        <RefreshWhileRunning analysisId={analysis.running.id} onTick={() => refresh()} />
+      {runningId && pollWhileRunning(true, streamConnected) ? (
+        <RefreshWhileRunning analysisId={runningId} onTick={() => refresh()} />
       ) : null}
       {record ? <ReviewPanel record={record} reviews={data?.reviews ?? []} onSaved={() => refresh()} /> : null}
-      {analysis ? <AnalysisPanel analysis={analysis} entries={data?.entries ?? []} linkProps={(path) => navigation.linkProps(path)} /> : null}
+      {analysis && record ? (
+        <AnalysisPanel
+          issueId={record.issueId}
+          analysis={analysis}
+          conversation={conversation}
+          entries={data?.entries ?? []}
+          linkProps={(path) => navigation.linkProps(path)}
+          onChange={() => refresh()}
+        />
+      ) : null}
       {data ? (
         <div className="space-y-2">
-          {exchangeNewestFirst(data.entries, analysis?.latest?.commentId ?? null).map((entry) => (
-            <Entry
-              key={entry.id}
-              entry={entry}
-              analysisBadge={analysis?.badges[entry.id] ?? null}
-              linkProps={(path) => navigation.linkProps(path)}
-            />
-          ))}
+          {exchangeNewestFirst(data.entries, analysis?.latest?.commentId ?? null).map((entry) => {
+            const earlier = analysis?.badges[entry.id] === "superseded" ? analysisOfComment(analysis.analyses, entry.id) : null;
+            const thread = earlier ? conversation?.threads[earlier.id] ?? [] : [];
+            const command = earlier ? conversation?.terminalCommands[earlier.id] ?? null : null;
+            return (
+              <Entry
+                key={entry.id}
+                entry={entry}
+                analysisBadge={analysis?.badges[entry.id] ?? null}
+                linkProps={(path) => navigation.linkProps(path)}
+              >
+                {earlier && (thread.length > 0 || command) ? (
+                  <div className="mt-3 space-y-3 border-t pt-3">
+                    <QuestionThread questions={thread} agentId={earlier.agentId} linkProps={(path) => navigation.linkProps(path)} />
+                    {command ? <TerminalCommand command={command} /> : null}
+                  </div>
+                ) : null}
+              </Entry>
+            );
+          })}
         </div>
       ) : null}
     </div>

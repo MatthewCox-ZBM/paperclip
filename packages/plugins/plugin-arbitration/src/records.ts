@@ -76,6 +76,12 @@ export interface ExchangeEntry {
 }
 
 export type ProjectFilter = { kind: "all" } | { kind: "none" } | { kind: "project"; projectId: string };
+/** The Arbitration page's Kind filter, which `paperclipai arbitration latest --kind` also applies. */
+export const KIND_FILTERS = ["all", ...RECORD_KINDS] as const;
+export type KindFilter = (typeof KIND_FILTERS)[number];
+/** Every state a record's `arbitration.state` label may hold: a decision's or an audit's. */
+export const RECORD_STATES = [...DECISION_STATES, ...AUDIT_STATES] as const;
+export type RecordState = (typeof RECORD_STATES)[number];
 
 /** A record's state, latest proposal and chosen option as a review or an analysis saw them. */
 export interface RecordSnapshot {
@@ -173,6 +179,11 @@ export function matchesProject(row: Pick<RecordRow, "projectId">, filter: Projec
   return row.projectId === filter.projectId;
 }
 
+export function matchesKindFilter(row: Pick<RecordRow, "kind">, filter: KindFilter): boolean {
+  return filter === "all" || row.kind === filter;
+}
+
+/** Newest first: a decision's or audit's issue by its last update, an agreement by its comment's time. */
 export function sortRows(rows: RecordRow[]): RecordRow[] {
   return [...rows].sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id));
 }

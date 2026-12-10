@@ -5,7 +5,6 @@ import {
   exchangeNewestFirst,
   failureText,
   listPath,
-  matchesReviewFilter,
   originLabel,
   outcome,
   pollWhileRunning,
@@ -108,13 +107,6 @@ describe("exchangeNewestFirst", () => {
 });
 
 describe("review presentation", () => {
-  it("filters pending as not reviewed or changed", () => {
-    expect(["unreviewed", "changed", "approved", "flagged"].filter((state) => matchesReviewFilter(state as never, "pending"))).toEqual(["unreviewed", "changed"]);
-    expect(matchesReviewFilter("approved", "approved")).toBe(true);
-    expect(matchesReviewFilter("flagged", "approved")).toBe(false);
-    expect(matchesReviewFilter("changed", "all")).toBe(true);
-  });
-
   it("names each review state and the state a review saw", () => {
     expect(reviewBadge({ state: "unreviewed", latest: null })).toEqual({ label: "Not reviewed", status: "pending" });
     expect(reviewBadge({ state: "changed", latest: null })).toEqual({ label: "Changed since review", status: "warning" });

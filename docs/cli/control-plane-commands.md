@@ -126,6 +126,28 @@ npx paperclipai approval resubmit <approval-id> [--payload '{"..."}']
 npx paperclipai approval comment <approval-id> --body "..."
 ```
 
+## Arbitration Commands
+
+These call the Arbitration plugin (`paperclip.arbitration`) for one company (`-C <company-id>` or the profile's company). A decision is named by its issue identifier (`HLA-1535`) or its issue id; `--json` prints the plugin's full result.
+
+```sh
+# The newest record of any kind (decision, audit or agreement), in the Arbitration page's order
+npx paperclipai arbitration latest
+
+# The newest record in a state, with the page's own filters; no match exits 1, an unknown value exits 2
+npx paperclipai arbitration latest --state <proposed|decided|rejected|reserved|exhausted|developer|answered|overruled|pending|ruled> \
+  [--kind <all|decision|audit|agreement>] [--review <all|pending|approved|flagged>] [--project <project-id|none>]
+
+# Record your review of a decision, as the record page's Your review panel does (board users only)
+npx paperclipai arbitration resolve <decision> --approve|--flag [--response "..."] [--comment <agreement comment prefix>]
+
+# Start an analysis, as the Analyze button does (board users only); --wait prints it when it is posted:
+# exit 0 done, 1 failed, 3 stopped waiting after 32 minutes
+npx paperclipai arbitration analyze <decision> [--wait] [--confirm-open]
+```
+
+`paperclipai plugin bridge:stream <plugin> <channel>` takes the company too (`-C <company-id>`): the stream route refuses a request that names none.
+
 ## Activity Commands
 
 ```sh

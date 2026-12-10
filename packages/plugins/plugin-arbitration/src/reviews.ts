@@ -20,6 +20,9 @@ export interface DecisionReview extends RecordSnapshot {
 }
 
 export type ReviewState = "unreviewed" | "approved" | "flagged" | "changed";
+/** The Arbitration page's Review filter, which `paperclipai arbitration latest --review` also applies. */
+export const REVIEW_FILTERS = ["all", "pending", "approved", "flagged"] as const;
+export type ReviewFilter = (typeof REVIEW_FILTERS)[number];
 
 export interface ReviewStatus {
   state: ReviewState;
@@ -48,6 +51,13 @@ export function reviewStatus(row: Pick<RecordRow, "state" | "proposal" | "option
   if (!latest) return { state: "unreviewed", latest: null };
   if (!snapshotMatches(latest, row)) return { state: "changed", latest };
   return { state: latest.verdict, latest };
+}
+
+/** "pending" is a record not reviewed yet, or changed since its last review. */
+export function matchesReviewFilter(state: ReviewState, filter: ReviewFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "pending") return state === "unreviewed" || state === "changed";
+  return state === filter;
 }
 
 export function groupReviews(newestFirst: readonly DecisionReview[]): Map<string, DecisionReview[]> {

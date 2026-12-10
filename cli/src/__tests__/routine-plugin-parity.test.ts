@@ -89,7 +89,7 @@ describe("routine and plugin parity commands", () => {
     await run(["plugin", "dashboard", "plug"]);
     await run(["plugin", "bridge:data", "plug", "--payload-json", "{}"]);
     await run(["plugin", "bridge:action", "plug", "--payload-json", "{}"]);
-    await run(["plugin", "bridge:stream", "plug", "events", "--duration-ms", "1"]);
+    await run(["plugin", "bridge:stream", "plug", "events", "--company-id", COMPANY_ID, "--duration-ms", "1"]);
     await run(["plugin", "data", "plug", "key", "--payload-json", "{}"]);
     await run(["plugin", "action", "plug", "key", "--payload-json", "{}"]);
     await run(["plugin", "local-folders", "plug", "--company-id", COMPANY_ID]);
@@ -114,7 +114,7 @@ describe("routine and plugin parity commands", () => {
       ["GET", "http://localhost:3100/api/plugins/plug/dashboard"],
       ["POST", "http://localhost:3100/api/plugins/plug/bridge/data"],
       ["POST", "http://localhost:3100/api/plugins/plug/bridge/action"],
-      ["GET", "http://localhost:3100/api/plugins/plug/bridge/stream/events"],
+      ["GET", `http://localhost:3100/api/plugins/plug/bridge/stream/events?companyId=${COMPANY_ID}`],
       ["POST", "http://localhost:3100/api/plugins/plug/data/key"],
       ["POST", "http://localhost:3100/api/plugins/plug/actions/key"],
       ["GET", `http://localhost:3100/api/plugins/plug/companies/${COMPANY_ID}/local-folders`],

@@ -4,4 +4,5 @@ export * from "./contract.js";
 export * from "./records.js";
 export * from "./reviews.js";
 export * from "./analysis.js";
+export * from "./questions.js";
 export type * from "./views.js";

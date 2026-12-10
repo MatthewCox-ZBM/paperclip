@@ -9,6 +9,7 @@ import { registerDashboardCommands } from "../commands/client/dashboard.js";
 import { registerFeedbackCommands } from "../commands/client/feedback.js";
 import { registerGoalCommands } from "../commands/client/goal.js";
 import { registerPluginCommands } from "../commands/client/plugin.js";
+import { registerArbitrationCommands } from "../commands/client/arbitration.js";
 import { registerProjectCommands } from "../commands/client/project.js";
 import { registerSecretCommands } from "../commands/client/secrets.js";
 import { registerTokenCommands } from "../commands/client/token.js";
@@ -44,6 +45,7 @@ describe("--company-id option registration", () => {
     registerFeedbackCommands(program);
     registerGoalCommands(program);
     registerPluginCommands(program);
+    registerArbitrationCommands(program);
     registerProjectCommands(program);
     registerSecretCommands(program);
     registerTokenCommands(program);
@@ -73,6 +75,7 @@ describe("--company-id option registration", () => {
     registerFeedbackCommands(program);
     registerGoalCommands(program);
     registerPluginCommands(program);
+    registerArbitrationCommands(program);
     registerProjectCommands(program);
     registerSecretCommands(program);
     registerTokenCommands(program);
