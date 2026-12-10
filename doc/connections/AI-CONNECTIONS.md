@@ -1166,6 +1166,29 @@ Reader (or Reader) on its subscription. Verified on 2026-12-06 against an
 Enterprise Agreement subscription, where the daily totals matched Cost
 Management's own figures; other agreement types are not verified.
 
+Runs from before a Foundry connection (2026-12-10): an agent whose Claude Code
+reached the Foundry resource through its own settings (`CLAUDE_CODE_USE_FOUNDRY`,
+`ANTHROPIC_FOUNDRY_BASE_URL`) before the company used a Foundry connection was
+reported as Anthropic subscription usage, so each of its charges was recorded with
+no cost. `POST /api/companies/:companyId/accounting/foundry-reclassifications`
+(company owners and admins; `paperclipai cost foundry:reclassify`) takes
+`{ connectionId, from, to, reason, dryRun }` and re-records each agent run charge
+in the period still recorded as `anthropic` / `subscription_included` as an
+`azure_foundry` / `metered_api` charge at the cost its run reported
+(`heartbeat_runs.usage_json`, the figure a metered Foundry run is charged), split
+per model by `runCostCharges`, the split run cost accounting uses. A dry run, the
+default, returns the totals per agent and month and writes nothing. Applying it
+changes every charge in one transaction, adds a cost adjustment per charge with
+its previous amount, status and pricing (idempotency key
+`foundry-reclassification:<event>`), logs one `accounting.foundry_costs_reclassified`
+activity, and queues the agents' budget evaluation. A charge's reported cost stays
+its run's receipt (no cost), so accounting inspection still matches the run. A run
+without a reported cost, one whose final usage never arrived, or a charge whose
+model or tokens differ from its run's usage is skipped and listed. Re-recorded
+charges no longer match, so applying it again changes nothing. The connection only
+names the resource in the pricing evidence: the operation can't tell which runs
+reached Foundry, so choose a period in which they all did.
+
 The agent's own home (2026-12-07): a managed connection normally runs the agent in a
 private temporary home, and Claude Code with `--setting-sources user`, so a stored
 credential stays out of the agent's files. A connection that stores no credential

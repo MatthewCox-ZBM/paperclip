@@ -156,6 +156,21 @@ Foundry support across `shared`, `server`, `ui` and `cli`, plus one plugin packa
 - Azure bills per resource and its billing lines name no deployment or caller, so a shared resource reports everyone's
   charges.
 
+### Runs from before the Foundry connection
+- Agents that reached Foundry through Claude Code's own settings before the company used a Foundry connection were
+  reported as `anthropic` / `subscription_included`, so their charges cost nothing. Their runs' `usage_json` still
+  holds the cost Claude Code reported (`cacheAdjustedCostUsd`, `costUsdExact`, `costUsd`, and `usageByModel`).
+- `reclassifyFoundryRunCosts` (`server/src/services/azure-foundry-costs.ts`), route
+  `POST /companies/:companyId/accounting/foundry-reclassifications` (owner/admin or local board), CLI
+  `paperclipai cost foundry:reclassify --payload-json '{"connectionId":…,"from":…,"to":…,"reason":…,"dryRun":false}'`.
+  `dryRun` defaults to true.
+- It re-records each such agent charge in [from, to) as `azure_foundry` / `metered_api` at the cost its run reported,
+  split per model by `runCostCharges` (`run-cost-accounting.ts`), the function run accounting records charges with.
+  Each charge gets a `cost_adjustments` row; `reported_cost_cents` keeps the receipt's 0, so `accounting/inspect` finds
+  no `receipt_mismatch`. One activity entry, `accounting.foundry_costs_reclassified`, records the batch.
+- Skipped and listed: runs without a reported cost, runs whose receipt never arrived, and charges whose model or
+  tokens differ from the run's usage.
+
 ### Tools inside a run (plan `doc/plans/2026-12-06-foundry-tool-cost-metering.md`)
 - `server/src/services/foundry-tools-access.ts`: `FOUNDRY_TOOLS_PROXY_PATH = /api/internal/foundry-tools`,
   `FOUNDRY_TOOLS_ENV` (`PAPERCLIP_FOUNDRY_TOOLS_URL`, `PAPERCLIP_FOUNDRY_TOOLS_TOKEN`, `PAPERCLIP_FOUNDRY_RESOURCE`),
@@ -233,7 +248,8 @@ Run from `server/` with `pnpm exec vitest run <files>`, unless noted otherwise.
   - `foundry-rate-limits.test.ts`, `azure-cli-token.test.ts`, `foundry-host-sign-in.test.ts`;
   - `foundry-decision-model.test.ts`, `fast-response-provider.test.ts`, `prompt-injection-provider.test.ts`;
   - `ai-provider-routing.test.ts`.
-- **Cost import:** `azure-foundry-costs.test.ts` (embedded Postgres), `provider-cost-import-routes.test.ts`.
+- **Cost import and reclassification:** `azure-foundry-costs.test.ts` (embedded Postgres),
+  `provider-cost-import-routes.test.ts`.
 - **Tools inside a run:** `foundry-tools-proxy.test.ts` (one case on embedded Postgres), `cost-event-tool.test.ts`
   (embedded Postgres), the tools case in `azure-foundry-runtime.test.ts`, `decision-model-provider.test.ts`; from `ui/`,
   `src/lib/utils.agent-model-cost-row.test.ts`.
