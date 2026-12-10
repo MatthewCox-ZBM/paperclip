@@ -170,6 +170,11 @@ Foundry support across `shared`, `server`, `ui` and `cli`, plus one plugin packa
   no `receipt_mismatch`. One activity entry, `accounting.foundry_costs_reclassified`, records the batch.
 - Skipped and listed: runs without a reported cost, runs whose receipt never arrived, and charges whose model or
   tokens differ from the run's usage.
+- The cause is fixed in the adapter: `claudeEnvCloudRoute` (`packages/adapters/claude-local/src/server/billing-identity.ts`)
+  reads `CLAUDE_CODE_USE_FOUNDRY` beside the Bedrock switch, and both the local run (`execute.ts`) and the ACP run bill
+  through `resolveEnvBillingIdentity`, so a run that Claude Code's own Foundry settings send to Foundry is recorded as
+  `azure_foundry` / `metered_api` at its reported cost. On 2026-12-10 the HL7 company's 6,088 earlier charges
+  (2026-11-10 to 12-10, $24,035.89) were reclassified.
 
 ### Tools inside a run (plan `doc/plans/2026-12-06-foundry-tool-cost-metering.md`)
 - `server/src/services/foundry-tools-access.ts`: `FOUNDRY_TOOLS_PROXY_PATH = /api/internal/foundry-tools`,
