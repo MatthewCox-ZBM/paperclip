@@ -2289,6 +2289,10 @@ export interface WorkerToHostMethods {
     params: { agentKey: string; companyId: string },
     result: PluginManagedAgentResolution,
   ];
+  "agents.managed.setInstructions": [
+    params: { agentKey: string; companyId: string; content: string },
+    result: PluginManagedAgentResolution,
+  ];
 
   // Agent Sessions
   "agents.sessions.create": [

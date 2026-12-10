@@ -36,7 +36,7 @@ import type {
   PluginExecutionWorkspaceMetadata,
 } from "@paperclipai/plugin-sdk";
 import type { CreateIssueThreadInteraction, InviteJoinType, IssueDocumentSummary, IssueRelationIssueSummary, PermissionKey, PrincipalType } from "@paperclipai/shared";
-import { pluginOperationIssueOriginKind, RUN_STARTUP_STAGES, type RunStartupStage } from "@paperclipai/shared";
+import { PLUGIN_SESSION_MESSAGE_MAX_CHARS, pluginOperationIssueOriginKind, RUN_STARTUP_STAGES, type RunStartupStage } from "@paperclipai/shared";
 import { reportPluginStartupStage } from "./run-startup-stage.js";
 import { companyService } from "./companies.js";
 import { agentService } from "./agents.js";
@@ -77,6 +77,7 @@ import {
 } from "./plugin-local-folders.js";
 import { createPluginSecretsHandler } from "./plugin-secrets-handler.js";
 import { logActivity } from "./activity-log.js";
+import { createRunSecretRedactionRegistry } from "./run-secret-redaction.js";
 import type { PluginEventBus } from "./plugin-event-bus.js";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -792,6 +793,7 @@ export function buildHostServices(
   const companies = companyService(db);
   const agents = agentService(db);
   const agentsLifecycle = createAgentLifecycle(db);
+  const runRedactions = createRunSecretRedactionRegistry(db);
   const managedAgents = pluginManagedAgentService(db, {
     pluginId,
     pluginKey,
@@ -2703,7 +2705,8 @@ export function buildHostServices(
         if (!inCompany(issue, companyId)) return [];
         // Comment visibility follows the ACL of the issue they were posted on.
         if (!(await pluginCanReadIssue(issue))) return [];
-        return (await issues.listComments(params.issueId)) as IssueComment[];
+        const comments = (await issues.listComments(params.issueId)) as IssueComment[];
+        return runRedactions.redactForIssue(companyId, params.issueId, comments);
       },
       async createComment(params) {
         const companyId = ensureCompanyId(params.companyId);
@@ -3205,6 +3208,11 @@ export function buildHostServices(
         await ensurePluginAvailableForCompany(companyId);
         return managedAgents.reset(params.agentKey, companyId);
       },
+      async managedSetInstructions(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        return managedAgents.setInstructions(params.agentKey, companyId, params.content);
+      },
     },
 
     goals: {
@@ -3641,6 +3649,11 @@ export function buildHostServices(
 
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
+        if (params.prompt.length > PLUGIN_SESSION_MESSAGE_MAX_CHARS) {
+          throw new Error(
+            `Session message is ${params.prompt.length} characters, over the ${PLUGIN_SESSION_MESSAGE_MAX_CHARS} the host passes to an agent`,
+          );
+        }
 
         // Verify session exists and belongs to this plugin
         const session = await db

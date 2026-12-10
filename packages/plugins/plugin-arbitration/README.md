@@ -86,6 +86,9 @@ state, its proposal number and its chosen option. The list's **Review** column a
 - **Changed since review**: the record moved on after its newest review (a new proposal, an answer, an overrule), so
   it needs a fresh review.
 
+The page opens with the Review filter on **Not reviewed or changed**, so the list shows the records still to review.
+**All reviews** shows every record; its address keeps `?review=all`.
+
 Reviews are append-only and the record's page lists them all, newest first, with the reviewer, the time, the state the
 review saw and the note. Only a board user can review: the plugin refuses an agent or the system.
 
@@ -126,13 +129,16 @@ an overrule), so it can be run again.
 
    Both texts come from one table, `NEXT_THREAD_READER` in `src/analysis.ts`.
 2. The plugin creates the analyst for the company the first time (a plugin-managed agent, `claude_local`, model
-   `claude-opus-5-5`, effort `xhigh`, run timeout 1,500 seconds, no monthly budget, its instructions in
-   `agents/analyst/AGENTS.md`). The manifest asks for the legacy runner and Claude Code's CLI engine
+   `claude-opus-5-5`, effort `xhigh`, run timeout 1,500 seconds, no monthly budget, its instructions from the
+   settings' **Analyst instructions**, `agents/analyst/AGENTS.md` by default). The manifest asks for the legacy runner and Claude Code's CLI engine
    (`runner: "legacy"`, `adapterConfig.engine: "cli"`); see **The analyst's runner and engine**. Paperclip creates
    every agent paused while it prepares it, so the first click waits
    up to eight seconds for that to finish. The plugin then opens an agent session with the analyst and sends one
-   message: the decision's labels and an index of its exchange, one line per entry with the comment id and the step
-   the plugin read from its labels. The analyst reads the full text itself through Paperclip's API. The click returns
+   message: the decision's labels and its whole exchange, oldest first: the description (proposal 1) and every
+   comment, each with its id, the step the plugin read from its labels, its author and time, and its body. Deleted
+   comments and every analysis are left out: a comment whose id an analysis recorded, or one the analyst agent wrote
+   (it posts nothing else), so an analysis whose record lost its comment id is left out too. The analyst doesn't
+   fetch the decision's comments. The click returns
    once the run starts. The worker streams each analysis's start and end on the channel `analyses.<company id>`, and
    the record page reloads when one of its analyses changes. While the stream isn't connected, the page reloads the
    record every ten seconds until the analysis ends.
@@ -196,12 +202,12 @@ synopsis, with the question and its run. Nothing is posted on the decision's iss
   decision is running, analysis is switched off in the settings, the analyst is paused, still being set up or on a
   runner it can't use (as for **Analyze**), or the question is empty or over 4,000 characters. Questions go only to
   the decision's newest done analysis.
-- The plugin sends one message: the decision's state, latest proposal and chosen option now, the ids of the comments
-  added since the analysis (read them first), the answering rules (`ANSWERING_RULES` in `src/questions.ts`, also in the
-  analyst's instructions under "Questions") and the question. The analyst answers from the decision's issue and
-  comments, its analysis, and the Paperclip issues and documents they link to, through Paperclip's API; it cites the
-  comment or proposal behind each fact, names its assumptions, says when the record doesn't answer, and changes
-  nothing.
+- The plugin sends one message: the decision's state, latest proposal and chosen option now, the comments added since
+  the analysis, whole and with analyses left out as for an analysis (read them first), the answering rules
+  (`ANSWERING_RULES` in `src/questions.ts`, also in the analyst's instructions under "Questions") and the question. The
+  analyst answers from the decision's exchange in its conversation, those comments, its analysis, and the Paperclip
+  issues and documents they cite, through Paperclip's API; it cites the comment or proposal behind each fact, names
+  its assumptions, says when the record doesn't answer, and changes nothing.
 - The answer is saved with the question, with agent mention links turned into plain names. A run that ends with no
   reply text is recorded as a failed question, with the reason. When Paperclip no longer has the session, the plugin
   marks the conversation ended: "This conversation has ended. Analyze again to start a new one."
@@ -233,11 +239,10 @@ answered question), when the analyst isn't on `claude_local`, and when its adapt
 
 | Limit | Value | What the plugin does |
 | --- | --- | --- |
-| Message Paperclip passes to an agent | 12,000 characters (`MAX_AGENT_SESSION_MESSAGE_CHARS`, server `heartbeat/run-preparation.ts`) | Sends an index, not the text; refuses a decision whose index is longer. |
-| A decision's description and comments | 300,000 characters | Refuses a longer decision, so one click can't start an unbounded run. |
+| Message Paperclip passes to an agent | 100,000 characters for a plugin's session message (`PLUGIN_SESSION_MESSAGE_MAX_CHARS`, shared constants, re-exported by the plugin SDK); the host refuses a longer one | Refuses a decision whose message is longer, with its size: a click sees it, an automatic analysis records it as its failure. |
 | How long Paperclip delivers the run's events | 30 minutes from the send (`SESSION_EVENT_SUBSCRIPTION_TIMEOUT_MS`, server `plugin-host-services.ts`) | The analyst's run stops at 25 minutes. An analysis still running after 32 minutes shows as interrupted and can be run again. |
 | A worker restart | The run's reply can't reach the new worker | At start the worker marks every running analysis and question interrupted. |
-| A question | 4,000 characters; its message, with the comment ids added since the analysis, 12,000 | Refuses a longer question, or a message over the limit (analyze again). A question still running after 32 minutes shows as interrupted. |
+| A question | 4,000 characters; its message, with the comments added since the analysis, 100,000 | Refuses a longer question, or a message over the limit (analyze again). A question still running after 32 minutes shows as interrupted. |
 | No reply, or a reply without the three headings | Paperclip sends no reply text when the run's last message opens with a narration phrase | Marks the analysis failed and posts nothing. |
 | A call outside a click | The run's reply arrives outside any click, so posting is allowed only for a company with saved plugin settings | The page and the action refuse until the settings are saved once. |
 | A new agent's setup | Paperclip creates an agent paused, in lifecycle state `preparing` or `verifying`, then readies it | The click waits up to eight seconds; after that the page and the action say the analyst is still being set up. |
@@ -252,11 +257,17 @@ deleted.
 
 ### Settings
 
-**Plugins → Arbitration → Settings** has two switches:
+**Plugins → Arbitration → Settings** has two switches and a text box:
 
 - **Analysis enabled** (on by default): shows **Analyze** on decision records.
 - **Automatic Analysis** (off by default): analyzes a decision when its state changes (see **Automatic Analysis**). It
   needs **Analysis enabled**.
+- **Analyst instructions**: the analyst's `AGENTS.md`, filled with the instructions this plugin version ships
+  (`agents/analyst/AGENTS.md`). The plugin writes the saved text to the analyst, as a new instruction revision, when
+  the settings are saved, when the plugin starts and before each analysis or question
+  (`ctx.agents.managed.setInstructions`), so an edit made on the analyst's own page is replaced. A saved text stays in
+  force across upgrades; empty the box and save to use the shipped instructions again. A failed write refuses the
+  click with the reason; after a settings save it is only logged, and the next analysis writes again.
 
 Save the settings once for each company that uses Analyze: the plugin posts the analysis after the click, outside any
 request, and Paperclip allows that only for a company with saved plugin settings.
@@ -325,7 +336,12 @@ earlier versions closed them), the Ask box, **End conversation**, the terminal c
 reply wasn't saved and the `latest` data key. It needs a server whose agent session events carry their company and,
 on the run's last event, the session id and folder (`AgentSessionEvent` in the plugin SDK). An existing analyst keeps
 its instructions file until a board user resets the agent; each question message carries the answering rules either
-way.
+way. 0.6.0 adds no capability. It sends the decision's exchange whole in the analysis and question messages instead of
+an index, writes the settings' **Analyst instructions** to the analyst (so an existing analyst gets 0.6.0's
+instructions, or the saved ones, at the plugin's start), and opens the page on **Not reviewed or changed**. It needs a
+server whose plugin session messages may be 100,000 characters (`PLUGIN_SESSION_MESSAGE_MAX_CHARS`) and whose plugin
+SDK has `ctx.agents.managed.setInstructions`. On an older server the instructions write fails, so every analysis and
+question is refused with that reason instead of sending a message the server would cut at 12,000 characters.
 
 ## Test
 

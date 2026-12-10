@@ -557,6 +557,47 @@ describeEmbeddedPostgres("plugin-managed agents", () => {
     }
   });
 
+  it("writes a plugin's instructions to its managed agent's entry file, leaving its adapter settings alone", async () => {
+    const previousHome = process.env.PAPERCLIP_HOME;
+    const tempHome = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "plugin-set-instructions-")));
+    process.env.PAPERCLIP_HOME = tempHome;
+    try {
+      const pluginManifest = manifest();
+      pluginManifest.agents![0]!.instructions = { content: "# Default\n" };
+      const { companyId, pluginId, services } = await seedCompanyAndPlugin({ manifest: pluginManifest });
+      await expect(services.agents.managedSetInstructions({ companyId, agentKey: "wiki-maintainer", content: "# Edited\n" }))
+        .resolves.toMatchObject({ status: "missing", agent: null });
+
+      const created = await services.agents.managedReconcile({ companyId, agentKey: "wiki-maintainer" });
+      const filePath = created.agent!.adapterConfig.instructionsFilePath as string;
+      expect(await fs.readFile(filePath, "utf8")).toBe("# Default\n");
+      const saves = () => db.select().from(activityLog).where(eq(activityLog.action, "agent.files_updated"));
+      const savesBefore = (await saves()).length;
+
+      const set = await services.agents.managedSetInstructions({ companyId, agentKey: "wiki-maintainer", content: "# Edited\n" });
+      expect(set).toMatchObject({ status: "resolved", agentId: created.agentId });
+      expect(await fs.readFile(filePath, "utf8")).toBe("# Edited\n");
+      expect(set.agent?.adapterType).toBe(created.agent?.adapterType);
+      expect(set.agent?.adapterConfig).toEqual(created.agent?.adapterConfig);
+      expect(set.defaultDrift).toEqual({ entryFile: "AGENTS.md", changedFiles: ["AGENTS.md"] });
+      const afterSet = await saves();
+      expect(afterSet).toHaveLength(savesBefore + 1);
+      expect(afterSet.every((row) => row.actorType === "plugin" && row.actorId === pluginId)).toBe(true);
+
+      await services.agents.managedSetInstructions({ companyId, agentKey: "wiki-maintainer", content: "# Edited\n" });
+      expect(await fs.readFile(filePath, "utf8")).toBe("# Edited\n");
+      expect(await saves()).toHaveLength(savesBefore + 1);
+
+      await db.update(plugins).set({ manifestJson: { ...pluginManifest, capabilities: [] } }).where(eq(plugins.id, pluginId));
+      await expect(services.agents.managedSetInstructions({ companyId, agentKey: "wiki-maintainer", content: "# Refused\n" }))
+        .rejects.toMatchObject({ status: 403 });
+      expect(await fs.readFile(filePath, "utf8")).toBe("# Edited\n");
+    } finally {
+      if (previousHome === undefined) delete process.env.PAPERCLIP_HOME; else process.env.PAPERCLIP_HOME = previousHome;
+      await fs.rm(tempHome, { recursive: true, force: true });
+    }
+  });
+
   it("repairs a missing binding by relinking a same-company managed agent marker", async () => {
     const { companyId, pluginId, pluginManifest, services } = await seedCompanyAndPlugin();
     const agentId = randomUUID();

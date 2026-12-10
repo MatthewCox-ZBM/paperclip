@@ -43,9 +43,13 @@ describe("the analyst agent and the settings form", () => {
     expect(analyst.instructions?.content).not.toContain("{{");
   });
 
-  it("offers Analysis enabled, on by default, and Automatic Analysis, off by default, with no format the host's validator would refuse", () => {
+  it("offers Analysis enabled, on by default, Automatic Analysis, off by default, and the analyst's instructions in a text box, with no format the host's validator would refuse", () => {
     const schema = manifest.instanceConfigSchema as { properties: Record<string, Record<string, unknown>> };
-    expect(Object.keys(schema.properties)).toEqual([CONFIG_KEYS.analysisEnabled, CONFIG_KEYS.automaticAnalysis]);
+    expect(Object.keys(schema.properties)).toEqual([CONFIG_KEYS.analysisEnabled, CONFIG_KEYS.automaticAnalysis, CONFIG_KEYS.analystInstructions]);
+    const instructions = schema.properties[CONFIG_KEYS.analystInstructions];
+    expect(instructions).toMatchObject({ type: "string", title: "Analyst instructions", default: manifest.agents![0].instructions?.content });
+    expect(instructions.maxLength).toBeGreaterThan(200);
+    expect(String(instructions.default).length).toBeLessThan(Number(instructions.maxLength));
     expect(schema.properties[CONFIG_KEYS.analysisEnabled]).toMatchObject({ type: "boolean", default: true, title: "Analysis enabled" });
     expect(schema.properties[CONFIG_KEYS.automaticAnalysis]).toMatchObject({ type: "boolean", default: false, title: "Automatic Analysis" });
     expect(JSON.stringify(schema)).not.toContain('"format"');
@@ -55,8 +59,8 @@ describe("the analyst agent and the settings form", () => {
     expect(manifest.capabilities).toContain("events.subscribe");
   });
 
-  it("is released as 0.5.0 with the same capabilities as 0.4.2, so the reload needs no approval", () => {
-    expect(manifest.version).toBe("0.5.0");
+  it("is released as 0.6.0 with the same capabilities as 0.4.2, so the reload needs no approval", () => {
+    expect(manifest.version).toBe("0.6.0");
     expect([...manifest.capabilities].sort()).toEqual([
       "activity.log.write", "agent.sessions.close", "agent.sessions.create", "agent.sessions.send", "agents.managed", "agents.read",
       "database.namespace.migrate", "database.namespace.read", "database.namespace.write", "events.subscribe", "issue.comments.create",

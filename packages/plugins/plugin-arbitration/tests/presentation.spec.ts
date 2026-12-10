@@ -23,8 +23,15 @@ function decision(labels: Record<string, string>): RecordRow {
 
 describe("readRoute, listPath and detailPath", () => {
   it("reads the list and its filters", () => {
-    expect(readRoute("/HLA/arbitration", "?project=none&kind=audit&review=pending")).toEqual({ issueId: null, comment: null, project: "none", kind: "audit", review: "pending" });
-    expect(readRoute("/HLA/arbitration", "?kind=bogus&review=bogus")).toMatchObject({ project: "all", kind: "all", review: "all" });
+    expect(readRoute("/HLA/arbitration", "?project=none&kind=audit&review=approved")).toEqual({ issueId: null, comment: null, project: "none", kind: "audit", review: "approved" });
+    expect(readRoute("/HLA/arbitration", "?kind=bogus&review=bogus")).toMatchObject({ project: "all", kind: "all", review: "pending" });
+  });
+
+  it("opens the list on the records still to review, and keeps All reviews in the address", () => {
+    expect(readRoute("/HLA/arbitration", "")).toMatchObject({ project: "all", kind: "all", review: "pending" });
+    expect(listPath({ project: "all", kind: "all", review: "pending" })).toBe("/arbitration");
+    expect(listPath({ project: "all", kind: "all", review: "all" })).toBe("/arbitration?review=all");
+    expect(readRoute("/HLA/arbitration", "?review=all")).toMatchObject({ review: "all" });
   });
 
   it("reads a record and an agreement's comment", () => {
@@ -35,7 +42,7 @@ describe("readRoute, listPath and detailPath", () => {
   it("keeps the filters between the list and a record", () => {
     const route = readRoute("/HLA/arbitration", "?project=p&kind=agreement&review=flagged");
     expect(listPath(route)).toBe("/arbitration?project=p&kind=agreement&review=flagged");
-    expect(listPath({ project: "all", kind: "all", review: "all" })).toBe("/arbitration");
+    expect(listPath({ project: "all", kind: "all", review: "pending" })).toBe("/arbitration");
     const [row] = holderRecords(agreementIssue, agreementComments);
     expect(detailPath(row, route)).toBe("/arbitration/i1/aaaaaaaa?project=p&kind=agreement&review=flagged");
     expect(detailPath(holderRecords(decisionIssue, null)[0], readRoute("/HLA/arbitration", ""))).toBe("/arbitration/d1");

@@ -1,16 +1,14 @@
-import type { Agent, IssueComment, PluginDatabaseClient } from "@paperclipai/plugin-sdk";
+import type { Agent, PluginDatabaseClient } from "@paperclipai/plugin-sdk";
 import {
-  ANALYSIS_MESSAGE_MAX_CHARS,
   ANALYSIS_STALE_AFTER_MS,
   ANALYSIS_STATUSES,
   CONVERSATION_ENDED,
-  snapshotText,
   stripAgentMentions,
   type AnalysisStatus,
   type DecisionAnalysis,
 } from "./analysis.js";
 import { oneOf } from "./contract.js";
-import { iso, snapshotMatches, type RecordRow } from "./records.js";
+import { iso } from "./records.js";
 
 export const QUESTION_MAX_LENGTH = 4000;
 export const QUESTION_ACTIVITY_ACTION = "arbitration.decision_question_answered";
@@ -21,7 +19,7 @@ export const QUESTION_RUNNING = "A question about this decision is running.";
 export const NOT_NEWEST_ANALYSIS = "Questions continue the newest analysis's conversation: ask on that analysis.";
 /** The answering rules every question message carries, also in the analyst's instructions under "Questions". */
 export const ANSWERING_RULES = [
-  "Answer from the decision's issue and comments, your analysis, and the Paperclip issues and documents they link to, read through Paperclip's API. Read no files on disk.",
+  "Answer from the decision's exchange in this conversation, the comments this message adds, your analysis, and the Paperclip issues and documents they cite, read through Paperclip's API. Read no files on disk.",
   "Keep what the record says apart from what you infer: cite the comment or proposal behind each fact, and name the assumptions an answer rests on.",
   "When the record doesn't answer the question, say so. Never guess.",
   "Change nothing: no comment, update, assignment, wake, file or command that changes anything.",
@@ -107,67 +105,6 @@ export function checkAnswer(text: string | null): AnswerCheck {
     return { ok: false, reason: "The analyst's run ended without a reply Paperclip passes back as its final message, so no answer was saved." };
   }
   return { ok: true, answer: stripAgentMentions(answer) };
-}
-
-function minute(value: string | null): string {
-  return value ? `${value.slice(0, 16).replace("T", " ")} UTC` : "time unknown";
-}
-
-/** The comments added after the analysis's own comment, other analyses' comments left out. */
-export function commentsSince(
-  analysis: Pick<DecisionAnalysis, "commentId" | "finishedAt">,
-  comments: readonly IssueComment[],
-  analysisCommentIds: ReadonlySet<string>,
-): string[] {
-  const own = analysis.commentId ? comments.find((comment) => comment.id === analysis.commentId) : undefined;
-  const since = iso(own?.createdAt ?? null) ?? analysis.finishedAt;
-  if (!since) return [];
-  return comments
-    .filter((comment) => !comment.deletedAt && !analysisCommentIds.has(comment.id) && (iso(comment.createdAt) ?? "") > since)
-    .sort((a, b) => (iso(a.createdAt) ?? "").localeCompare(iso(b.createdAt) ?? "") || a.id.localeCompare(b.id))
-    .map((comment) => comment.id);
-}
-
-export function buildQuestionMessage(input: {
-  record: RecordRow;
-  analysis: DecisionAnalysis;
-  addedCommentIds: readonly string[];
-  question: string;
-}): string {
-  const { record, analysis, addedCommentIds, question } = input;
-  const changed = !snapshotMatches(analysis, record) || addedCommentIds.length > 0;
-  const lines = [
-    "A board user asks about this Arbitration decision and your analysis of it. Answer under the rules below.",
-    "",
-    "## Decision now",
-    `- Issue: ${record.identifier ?? "(no identifier)"} (id ${record.issueId})`,
-    `- State: ${record.state ?? "no state label"}`,
-    `- Latest proposal: ${record.proposal ?? "unknown"}`,
-    `- Chosen option: ${record.option ?? "none"}`,
-    `- Your analysis: comment ${analysis.commentId ?? "unknown"}, of ${snapshotText(analysis)}, posted ${minute(analysis.finishedAt)}`,
-    "",
-    "## Since your analysis",
-    ...(changed
-      ? [
-          addedCommentIds.length > 0
-            ? `- Comments added since, oldest first; read them first, in GET /api/issues/${record.issueId}/comments?order=asc: ${addedCommentIds.join(", ")}`
-            : "- No comment was added, but the decision's state, proposal or option changed.",
-        ]
-      : ["- Nothing changed: no comment was added and the state, proposal and option are the same."]),
-    "",
-    "## Answering rules",
-    ...ANSWERING_RULES.map((rule) => `- ${rule}`),
-    "",
-    "## Question",
-    question,
-  ];
-  const message = lines.join("\n");
-  if (message.length > ANALYSIS_MESSAGE_MAX_CHARS) {
-    throw new Error(
-      `This question's message is ${message.length} characters, over the ${ANALYSIS_MESSAGE_MAX_CHARS} Paperclip passes to an agent: too many comments were added since the analysis. Analyze again.`,
-    );
-  }
-  return message;
 }
 
 function shellWord(value: string): string {

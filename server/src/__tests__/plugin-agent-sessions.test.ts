@@ -26,10 +26,21 @@ vi.mock("../services/heartbeat.js", () => ({
   heartbeatService: mockHeartbeatService,
 }));
 
+const issueServiceOverride = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }));
+
+vi.mock("../services/issues.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../services/issues.js")>();
+  return {
+    ...actual,
+    issueService: ((...args: Parameters<typeof actual.issueService>) =>
+      issueServiceOverride.current ?? actual.issueService(...args)) as typeof actual.issueService,
+  };
+});
+
 import { buildHostServices } from "../services/plugin-host-services.js";
 import { createPluginWorkerHandle } from "../services/plugin-worker-manager.js";
 import { createHostClientHandlers, type HostServices } from "@paperclipai/plugin-sdk";
-import type { PaperclipPluginManifestV1 } from "@paperclipai/shared";
+import { PLUGIN_SESSION_MESSAGE_MAX_CHARS, type PaperclipPluginManifestV1 } from "@paperclipai/shared";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -354,6 +365,52 @@ describe("plugin agent sessions", () => {
     } finally {
       services.dispose();
       await handle.stop().catch(() => undefined);
+    }
+  });
+
+  it("refuses a session message over the plugin limit with its size and starts no run, and passes one at the limit whole", async () => {
+    const session = { id: "session-1", companyId: "company-1", agentId: "agent-1", taskKey: "plugin:paperclip.arbitration:session:session-1" };
+    mockWakeup.mockReset();
+    mockWakeup.mockResolvedValue({ id: "run-1" });
+    const services = buildHostServices(createSessionLookupDb(session), "plugin-record-id", "paperclip.arbitration", createEventBusStub());
+    try {
+      await expect(services.agentSessions.sendMessage({
+        sessionId: session.id, companyId: session.companyId, prompt: "x".repeat(PLUGIN_SESSION_MESSAGE_MAX_CHARS + 1),
+      })).rejects.toThrow(`Session message is ${PLUGIN_SESSION_MESSAGE_MAX_CHARS + 1} characters, over the ${PLUGIN_SESSION_MESSAGE_MAX_CHARS} the host passes to an agent`);
+      expect(mockWakeup).not.toHaveBeenCalled();
+
+      const prompt = "x".repeat(PLUGIN_SESSION_MESSAGE_MAX_CHARS);
+      await expect(services.agentSessions.sendMessage({ sessionId: session.id, companyId: session.companyId, prompt }))
+        .resolves.toEqual({ runId: "run-1" });
+      expect(mockWakeup).toHaveBeenCalledOnce();
+      expect(mockWakeup.mock.calls[0][1].contextSnapshot.paperclipAgentMessage).toMatchObject({ text: prompt, source: "plugin_session" });
+    } finally {
+      services.dispose();
+    }
+  });
+
+  it("masks the run secrets registered for an issue in the comments a plugin reads, as the issue API does", async () => {
+    vi.stubEnv("PAPERCLIP_ISSUE_PRIVACY_MODE", "off");
+    const session = { id: "session-1", companyId: "company-1", agentId: "agent-1", taskKey: "plugin:paperclip.arbitration:session:session-1" };
+    const secret = "synthetic-issue-run-secret";
+    const db = createRunRedactionDb(session);
+    await createRunSecretRedactionRegistry(db as never).register(session.companyId, "run-1", secret);
+    const createdAt = new Date("2026-12-10T00:00:00.000Z");
+    issueServiceOverride.current = {
+      getById: async () => ({ id: "issue-1", companyId: session.companyId }),
+      listComments: async () => [
+        { id: "comment-1", issueId: "issue-1", companyId: session.companyId, body: `token ${secret}`, createdAt },
+      ],
+    };
+    const services = buildHostServices(db as never, "plugin-record-id", "paperclip.arbitration", createEventBusStub());
+    try {
+      const comments = await services.issues.listComments({ issueId: "issue-1", companyId: session.companyId });
+      expect(comments).toEqual([expect.objectContaining({ id: "comment-1", body: `token ${REDACTED_EVENT_VALUE}`, createdAt })]);
+      expect(JSON.stringify(comments)).not.toContain(secret);
+    } finally {
+      services.dispose();
+      issueServiceOverride.current = null;
+      vi.unstubAllEnvs();
     }
   });
 });

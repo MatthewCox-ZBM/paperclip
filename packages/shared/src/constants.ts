@@ -1489,6 +1489,14 @@ export type ToolAccessActivityAction = (typeof TOOL_ACCESS_ACTIVITY_ACTIONS)[num
 export const PLUGIN_API_VERSION = 1 as const;
 
 /**
+ * The most characters of a plugin's agent session message
+ * (`ctx.agents.sessions.sendMessage`) the host passes to the agent. The host
+ * refuses a longer message instead of cutting it. Every other agent session
+ * message keeps the host's shorter limit.
+ */
+export const PLUGIN_SESSION_MESSAGE_MAX_CHARS = 100_000;
+
+/**
  * Lifecycle statuses for an installed plugin.
  *
  * State machine: installed → ready | error, ready → disabled | error | upgrade_pending | uninstalled,

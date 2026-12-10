@@ -15,6 +15,7 @@ export const ANALYST_AGENT_KEY = "analyst";
 export const CONFIG_KEYS = {
   analysisEnabled: "analysisEnabled",
   automaticAnalysis: "automaticAnalysis",
+  analystInstructions: "analystInstructions",
 } as const;
 export const STREAM_CHANNELS = {
   analyses: "analyses",
