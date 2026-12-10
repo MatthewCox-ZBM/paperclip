@@ -133,6 +133,24 @@ export function reviewBadge(status: ReviewStatus): { label: string; status: Stat
   }
 }
 
+const ISSUE_STATUS_VARIANTS: Record<string, StatusBadgeVariant> = {
+  backlog: "pending",
+  todo: "warning",
+  in_progress: "info",
+  in_review: "info",
+  done: "ok",
+  blocked: "error",
+  cancelled: "pending",
+};
+
+export function issueStatusBadge(issueStatus: string): { label: string; status: StatusBadgeVariant } {
+  const text = issueStatus.replace(/_/g, " ");
+  return {
+    label: text.charAt(0).toUpperCase() + text.slice(1),
+    status: ISSUE_STATUS_VARIANTS[issueStatus] ?? "pending",
+  };
+}
+
 export function snapshotLabel(snapshot: RecordSnapshot): string {
   const parts = [snapshot.recordState ?? "no state"];
   if (snapshot.recordOption) parts.push(`Option ${snapshot.recordOption}`);

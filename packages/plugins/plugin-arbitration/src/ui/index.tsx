@@ -29,6 +29,7 @@ import {
   exchangeNewestFirst,
   failureText,
   formatTime,
+  issueStatusBadge,
   listPath,
   originLabel,
   outcome,
@@ -122,6 +123,7 @@ function RecordsList({ route }: { route: Route }) {
             {rows.map((row) => {
               const result = outcome(row);
               const review = reviewBadge(row.review);
+              const issueStatus = issueStatusBadge(row.issueStatus);
               const assignee = row.assigneeAgentId ? agentNames.get(row.assigneeAgentId) : null;
               return (
                 <a
@@ -138,7 +140,7 @@ function RecordsList({ route }: { route: Route }) {
                   <div className="min-w-0 text-sm"><StatusBadge label={result.label} status={result.status} /></div>
                   <div className="min-w-0 text-sm"><StatusBadge label={review.label} status={review.status} /></div>
                   <div className="min-w-0 truncate text-sm">{row.subject.join(", ") || "—"}</div>
-                  <div className="min-w-0 text-sm">{row.issueStatus.replace(/_/g, " ")}</div>
+                  <div className="min-w-0 text-sm"><StatusBadge label={issueStatus.label} status={issueStatus.status} /></div>
                   <div className="min-w-0 text-sm text-muted-foreground">{formatTime(row.at)}</div>
                 </a>
               );

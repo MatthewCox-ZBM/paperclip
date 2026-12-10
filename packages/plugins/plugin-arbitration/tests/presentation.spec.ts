@@ -4,6 +4,7 @@ import {
   detailPath,
   exchangeNewestFirst,
   failureText,
+  issueStatusBadge,
   listPath,
   originLabel,
   outcome,
@@ -120,6 +121,22 @@ describe("review presentation", () => {
     expect(reviewBadge({ state: "flagged", latest: null }).status).toBe("error");
     expect(snapshotLabel({ recordState: "decided", recordOption: "A", recordProposal: 2 } as never)).toBe("decided, Option A, proposal 2");
     expect(snapshotLabel({ recordState: null, recordOption: null, recordProposal: null } as never)).toBe("no state");
+  });
+});
+
+describe("issue status tag", () => {
+  it("names each issue status in sentence case, coloured as the host colours it where the badge has that colour", () => {
+    expect(issueStatusBadge("backlog")).toEqual({ label: "Backlog", status: "pending" });
+    expect(issueStatusBadge("todo")).toEqual({ label: "Todo", status: "warning" });
+    expect(issueStatusBadge("in_progress")).toEqual({ label: "In progress", status: "info" });
+    expect(issueStatusBadge("in_review")).toEqual({ label: "In review", status: "info" });
+    expect(issueStatusBadge("done")).toEqual({ label: "Done", status: "ok" });
+    expect(issueStatusBadge("blocked")).toEqual({ label: "Blocked", status: "error" });
+    expect(issueStatusBadge("cancelled")).toEqual({ label: "Cancelled", status: "pending" });
+  });
+
+  it("shows a status it doesn't know as a muted tag with its own name", () => {
+    expect(issueStatusBadge("some_new_status")).toEqual({ label: "Some new status", status: "pending" });
   });
 });
 
