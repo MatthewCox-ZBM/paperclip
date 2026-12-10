@@ -1898,6 +1898,13 @@ export interface PluginAgentsClient {
     get(agentKey: string, companyId: string): Promise<PluginManagedAgentResolution>;
     reconcile(agentKey: string, companyId: string): Promise<PluginManagedAgentResolution>;
     reset(agentKey: string, companyId: string): Promise<PluginManagedAgentResolution>;
+    /**
+     * Replace the managed agent's instructions entry file (the declaration's
+     * `instructions.entryFile`, `AGENTS.md` by default) with `content`, as a new
+     * instruction revision. Adapter settings and other files stay as they are.
+     * Writes nothing and returns status `missing` when the agent doesn't exist.
+     */
+    setInstructions(agentKey: string, companyId: string, content: string): Promise<PluginManagedAgentResolution>;
   };
   /** Create, message, and close agent chat sessions. Requires `agent.sessions.*` capabilities. */
   sessions: PluginAgentSessionsClient;

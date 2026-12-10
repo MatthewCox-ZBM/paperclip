@@ -295,6 +295,7 @@ export interface HostServices {
     managedGet(params: WorkerToHostMethods["agents.managed.get"][0]): Promise<WorkerToHostMethods["agents.managed.get"][1]>;
     managedReconcile(params: WorkerToHostMethods["agents.managed.reconcile"][0]): Promise<WorkerToHostMethods["agents.managed.reconcile"][1]>;
     managedReset(params: WorkerToHostMethods["agents.managed.reset"][0]): Promise<WorkerToHostMethods["agents.managed.reset"][1]>;
+    managedSetInstructions(params: WorkerToHostMethods["agents.managed.setInstructions"][0]): Promise<WorkerToHostMethods["agents.managed.setInstructions"][1]>;
   };
 
   /** Provides `agents.sessions.create`, `agents.sessions.list`, `agents.sessions.sendMessage`, `agents.sessions.close`. */
@@ -521,6 +522,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
   "agents.managed.get": "agents.managed",
   "agents.managed.reconcile": "agents.managed",
   "agents.managed.reset": "agents.managed",
+  "agents.managed.setInstructions": "agents.managed",
 
   // Agent Sessions
   "agents.sessions.create": "agent.sessions.create",
@@ -1079,6 +1081,9 @@ export function createHostClientHandlers(
     }),
     "agents.managed.reset": gated("agents.managed.reset", async (params) => {
       return services.agents.managedReset(params);
+    }),
+    "agents.managed.setInstructions": gated("agents.managed.setInstructions", async (params) => {
+      return services.agents.managedSetInstructions(params);
     }),
 
     // Agent Sessions

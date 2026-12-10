@@ -1303,6 +1303,10 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           async reset(agentKey: string, companyId: string) {
             return callHost("agents.managed.reset", { agentKey, companyId });
           },
+
+          async setInstructions(agentKey: string, companyId: string, content: string) {
+            return callHost("agents.managed.setInstructions", { agentKey, companyId, content });
+          },
         },
 
         sessions: {

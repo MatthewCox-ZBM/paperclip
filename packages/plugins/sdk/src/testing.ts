@@ -163,6 +163,12 @@ export interface TestHarness {
   /** Read raw in-memory state for assertions. */
   getState(input: ScopeKey): unknown;
   /**
+   * A managed agent's instructions entry content: the declaration's content
+   * when `ctx.agents.managed` created or reset it, then what
+   * `ctx.agents.managed.setInstructions` last wrote. Null when there is none.
+   */
+  getManagedAgentInstructions(agentId: string): string | null;
+  /**
    * Simulate a streaming event arriving for an active session. `companyId`
    * defaults to the session's company, as the host sends it.
    */
@@ -548,6 +554,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
   const issueDocuments = new Map<string, IssueDocument>();
   const issueWorkProducts = new Map<string, IssueWorkProduct>();
   const agents = new Map<string, Agent>();
+  const managedAgentInstructions = new Map<string, string>();
   const goals = new Map<string, Goal>();
   const accessMembers = new Map<string, PluginAccessMember>();
   const principalGrants = new Map<string, PrincipalPermissionGrant[]>();
@@ -2277,6 +2284,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
             updatedAt: now,
           };
           agents.set(created.id, created);
+          if (declaration.instructions?.content !== undefined) managedAgentInstructions.set(created.id, declaration.instructions.content);
           return managedResolution(agentKey, cid, created, "created");
         },
         async reset(agentKey, companyId) {
@@ -2340,7 +2348,21 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
             updatedAt: new Date(),
           };
           agents.set(updated.id, updated);
+          if (declaration.instructions?.content !== undefined) managedAgentInstructions.set(updated.id, declaration.instructions.content);
           return managedResolution(agentKey, cid, updated, "reset");
+        },
+        async setInstructions(agentKey, companyId, content) {
+          requireCapability(manifest, capabilitySet, "agents.managed");
+          const cid = requireCompanyId(companyId);
+          managedAgentDeclaration(agentKey);
+          const agent = [...agents.values()].find((candidate) =>
+            candidate.companyId === cid &&
+            candidate.status !== "terminated" &&
+            isManagedAgent(candidate, agentKey),
+          ) ?? null;
+          if (!agent) return managedResolution(agentKey, cid, null, "missing");
+          managedAgentInstructions.set(agent.id, content);
+          return managedResolution(agentKey, cid, agent, "resolved");
         },
       },
       sessions: {
@@ -2820,6 +2842,9 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     },
     getState(input) {
       return state.get(stateMapKey(input));
+    },
+    getManagedAgentInstructions(agentId) {
+      return managedAgentInstructions.get(agentId) ?? null;
     },
     simulateSessionEvent(sessionId, event) {
       const cb = sessionEventCallbacks.get(sessionId);

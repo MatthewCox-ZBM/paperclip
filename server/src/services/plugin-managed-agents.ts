@@ -390,15 +390,7 @@ export function pluginManagedAgentService(
 
     let adapterConfig: Record<string, unknown>;
     if (materializeOptions.replaceExisting) {
-      const revisions = agentInstructionRevisionService(db);
-      const target = { companyId, agentId: agent.id };
-      const actor = { type: "plugin" as const, pluginId: options.pluginId, pluginKey: options.pluginKey, agentKey: declaration.agentKey };
-      const baseline = await revisions.readForPluginReset(target, actor);
-      const receipt = await revisions.commitPluginReset({ ...target, entryFile: declared.entryFile,
-        baseRevisionId: baseline.snapshot?.revision.id ?? null, configuredEntryFile: baseline.configuredEntryFile, content: declared.files[declared.entryFile] ?? "" }, actor);
-      if (receipt.materialization === "pending") throw conflict("Instruction revision saved; retry reset to repair its disk copy", { revisionId: receipt.revision.id });
-      const refreshed = await agentSvc.getById(agent.id);
-      if (!refreshed) throw notFound("Managed agent not found");
+      const refreshed = await commitEntryContent(companyId, agent.id, declaration.agentKey, declared.entryFile, declared.files[declared.entryFile] ?? "");
       for (const [file, content] of Object.entries(declared.files)) {
         if (file !== declared.entryFile) await instructions.writeFile(refreshed, file, content);
       }
@@ -422,6 +414,19 @@ export function pluginManagedAgentService(
       },
     });
     return (updated as Agent | null) ?? { ...agent, adapterConfig };
+  }
+
+  async function commitEntryContent(companyId: string, agentId: string, agentKey: string, entryFile: string, content: string): Promise<Agent> {
+    const revisions = agentInstructionRevisionService(db);
+    const target = { companyId, agentId };
+    const actor = { type: "plugin" as const, pluginId: options.pluginId, pluginKey: options.pluginKey, agentKey };
+    const baseline = await revisions.readForPluginReset(target, actor);
+    const receipt = await revisions.commitPluginReset({ ...target, entryFile,
+      baseRevisionId: baseline.snapshot?.revision.id ?? null, configuredEntryFile: baseline.configuredEntryFile, content }, actor);
+    if (receipt.materialization === "pending") throw conflict("Instruction revision saved; retry to repair its disk copy", { revisionId: receipt.revision.id });
+    const refreshed = await agentSvc.getById(agentId);
+    if (!refreshed) throw notFound("Managed agent not found");
+    return refreshed as Agent;
   }
 
   async function managedInstructionDefaultDrift(
@@ -703,9 +708,19 @@ export function pluginManagedAgentService(
       return resolution(companyId, declaration, updatedAgent, "reset");
   }
 
+  async function setInstructions(agentKey: string, companyId: string, content: string) {
+      const declaration = declarationFor(agentKey);
+      const current = await get(agentKey, companyId);
+      if (!current.agent) return current;
+      const entryFile = declaration.instructions?.entryFile ?? "AGENTS.md";
+      const updated = await commitEntryContent(companyId, current.agent.id, agentKey, entryFile, content);
+      return resolution(companyId, declaration, updated, "resolved");
+  }
+
   return {
     get,
     reconcile,
     reset,
+    setInstructions,
   };
 }
