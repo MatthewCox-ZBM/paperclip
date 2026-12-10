@@ -37,6 +37,7 @@ import {
 } from "./analysis.js";
 import { ACTION_KEYS, ANALYST_AGENT_KEY, CONFIG_KEYS, DATA_KEYS, PLUGIN_ID, analysisStreamChannel } from "./constants.js";
 import { AGREEMENT_ID_LENGTH, oneOf } from "./contract.js";
+import { SHIPPED_ANALYST_INSTRUCTIONS, analystInstructions } from "./instructions.js";
 import { analysisAuthorship, buildAnalysisMessage, buildQuestionMessage, entriesSince, type AnalysisAuthorship } from "./messages.js";
 import {
   CONVERSATION_ENDED_ACTIVITY_ACTION,
@@ -99,9 +100,13 @@ export const ISSUE_PAGE_SIZE = 500;
 interface CompanySettings {
   analysis: boolean;
   automatic: boolean;
+  /** The analyst's instructions the company's saved settings give. */
+  instructions: string;
 }
 
 const companySettings = new Map<string, CompanySettings>();
+/** The context `setup` received, for the hooks Paperclip calls without one. */
+let pluginContext: PluginContext | null = null;
 const automaticQueues = new Map<string, Promise<void>>();
 const UNAVAILABLE_ANALYST_STATUSES: ReadonlySet<string> = new Set(["paused", "terminated", "pending_approval"]);
 
@@ -622,11 +627,22 @@ interface AnalysisRequest {
   requestedByUserId: string | null;
 }
 
+/** Writes the instructions the company's saved settings give to the analyst; writes nothing while the analyst doesn't exist. */
+async function writeAnalystInstructions(ctx: PluginContext, companyId: string): Promise<void> {
+  const instructions = companySettings.get(companyId)?.instructions ?? SHIPPED_ANALYST_INSTRUCTIONS;
+  try {
+    await ctx.agents.managed.setInstructions(ANALYST_AGENT_KEY, companyId, instructions);
+  } catch (error) {
+    throw new Error(`Paperclip didn't save the analyst's instructions from the plugin's settings: ${errorText(error)}`);
+  }
+}
+
 async function readyAnalyst(ctx: PluginContext, companyId: string): Promise<Agent> {
   const reconciled = (await ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, companyId)).agent;
   if (!reconciled) throw new Error("Paperclip didn't create the Arbitration Analyst for this company");
   const agent = await waitForAnalystSetup(reconciled, async () => (await ctx.agents.managed.get(ANALYST_AGENT_KEY, companyId)).agent);
   if (!agent) throw new Error("The Arbitration Analyst was removed while Paperclip set it up");
+  await writeAnalystInstructions(ctx, companyId);
   return agent;
 }
 
@@ -823,6 +839,7 @@ async function askQuestion(
   const entries = exchangeEntries(issue, comments, agentSummaries(await ctx.agents.list({ companyId })), null);
   const added = entriesSince(analysis, entries, analysisAuthorship(analyses, agent?.id ?? null));
   const prompt = buildQuestionMessage({ record, analysis, added, question: text });
+  await writeAnalystInstructions(ctx, companyId);
   const question: AnalysisQuestion = {
     id: randomUUID(),
     companyId,
@@ -936,6 +953,7 @@ const plugin = definePlugin({
   multiCompanyConfig: true,
 
   async setup(ctx) {
+    pluginContext = ctx;
     const stores: Stores = { reviews: sqlReviewStore(ctx.db), analyses: sqlAnalysisStore(ctx.db), questions: sqlQuestionStore(ctx.db) };
     keptSaves.clear();
     ctx.data.register(DATA_KEYS.records, (params) => loadRecords(ctx, stores, params));
@@ -967,8 +985,18 @@ const plugin = definePlugin({
   },
 
   async onConfigChanged(config, context) {
-    if (context?.companyId) {
-      companySettings.set(context.companyId, { analysis: analysisEnabled(config), automatic: automaticAnalysisEnabled(config) });
+    const companyId = context?.companyId;
+    if (!companyId) return;
+    companySettings.set(companyId, {
+      analysis: analysisEnabled(config),
+      automatic: automaticAnalysisEnabled(config),
+      instructions: analystInstructions(config),
+    });
+    if (!pluginContext) return;
+    try {
+      await writeAnalystInstructions(pluginContext, companyId);
+    } catch (error) {
+      pluginContext.logger.warn("arbitration couldn't write the analyst's instructions after a settings change", { companyId, error: errorText(error) });
     }
   },
 

@@ -5,6 +5,7 @@ import { ACTION_KEYS, ANALYST_AGENT_KEY, DATA_KEYS, analysisStreamChannel } from
 import manifest from "../src/manifest.js";
 import plugin, { ISSUE_PAGE_SIZE, analysisEnabled, analysisTaskKey, automaticAnalysisEnabled, parseProjectFilter } from "../src/worker.js";
 import { ANALYSIS_ACTIVITY_ACTION, CONVERSATION_ENDED, INTERRUPTED_BY_RESTART, confirmationQuestion, confirmationRefusal } from "../src/analysis.js";
+import { SHIPPED_ANALYST_INSTRUCTIONS } from "../src/instructions.js";
 import {
   CONVERSATION_ENDED_ACTIVITY_ACTION,
   NOT_NEWEST_ANALYSIS,
@@ -647,6 +648,80 @@ describe("automatic analysis", () => {
     expect(view.analysis?.lastFailure).toMatchObject({ origin: "automatic", status: "failed" });
     await updated();
     expect(db.analyses).toHaveLength(1);
+  });
+});
+
+describe("the analyst's instructions from the settings", () => {
+  const decisionId = threeProposalIssue.id;
+  const VARIANT = "# Arbitration Analyst, variant D\n\nRead the message's exchange.\n";
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-09T12:00:00.000Z") });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function analyst() {
+    return (await harness.ctx.agents.managed.get(ANALYST_AGENT_KEY, COMPANY)).agent;
+  }
+
+  async function analyze() {
+    vi.setSystemTime(Date.now() + 60_000);
+    return harness.performAction<AnalyzeResult>(ACTION_KEYS.analyze, { issueId: decisionId }, asUser);
+  }
+
+  it("fills the settings box with the shipped instructions, which the manifest also gives the analyst", () => {
+    const schema = manifest.instanceConfigSchema as { properties: Record<string, Record<string, unknown>> };
+    expect(schema.properties.analystInstructions.default).toBe(SHIPPED_ANALYST_INSTRUCTIONS);
+    expect(manifest.agents![0].instructions?.content).toBe(SHIPPED_ANALYST_INSTRUCTIONS);
+  });
+
+  it("writes the saved instructions to the analyst when the settings are saved, and the shipped ones when the box is empty or not saved", async () => {
+    const agent = (await harness.ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, COMPANY)).agent!;
+    expect(harness.getManagedAgentInstructions(agent.id)).toBe(SHIPPED_ANALYST_INSTRUCTIONS);
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true, analystInstructions: VARIANT }, { companyId: COMPANY });
+    expect(harness.getManagedAgentInstructions(agent.id)).toBe(VARIANT);
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true, analystInstructions: "  \n" }, { companyId: COMPANY });
+    expect(harness.getManagedAgentInstructions(agent.id)).toBe(SHIPPED_ANALYST_INSTRUCTIONS);
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true, analystInstructions: VARIANT }, { companyId: COMPANY });
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true }, { companyId: COMPANY });
+    expect(harness.getManagedAgentInstructions(agent.id)).toBe(SHIPPED_ANALYST_INSTRUCTIONS);
+  });
+
+  it("creates no analyst when the settings are saved, and writes the saved instructions before the first analysis", async () => {
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true, analystInstructions: VARIANT }, { companyId: COMPANY });
+    expect(await analyst()).toBeNull();
+    await analyze();
+    expect(harness.getManagedAgentInstructions((await analyst())!.id)).toBe(VARIANT);
+  });
+
+  it("writes the saved instructions again before an analysis or a question, replacing an edit made on the analyst's page", async () => {
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true, analystInstructions: VARIANT }, { companyId: COMPANY });
+    const first = await analyze();
+    const agent = (await analyst())!;
+    const row = db.analyses.find((candidate) => candidate.id === first.analysisId)!;
+    harness.simulateSessionEvent(String(row.session_id), { seq: 0, stream: "system", payload: null, runId: first.runId, eventType: "done",
+      message: ["## 1. Problem encountered", "x", "## 2. Rejected proposals", "y", "## 3. Approved proposal: proposal 3, Option A", "z"].join("\n") });
+    await vi.waitFor(() => expect(row.status).toBe("done"));
+
+    await harness.ctx.agents.managed.setInstructions(ANALYST_AGENT_KEY, COMPANY, "# Edited on the agent page\n");
+    vi.setSystemTime(Date.now() + 60_000);
+    await harness.performAction<AskResult>(ACTION_KEYS.ask, { issueId: decisionId, analysisId: first.analysisId, question: "Why?" }, asUser);
+    expect(harness.getManagedAgentInstructions(agent.id)).toBe(VARIANT);
+  });
+
+  it("refuses a click when Paperclip doesn't save the instructions, and only logs a failed write after a settings save", async () => {
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true, analystInstructions: VARIANT }, { companyId: COMPANY });
+    await harness.ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, COMPANY);
+    const write = vi.spyOn(harness.ctx.agents.managed, "setInstructions").mockRejectedValue(new Error("Instructions changed since the base revision"));
+    const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
+    await expect(analyze()).rejects.toThrow("Paperclip didn't save the analyst's instructions from the plugin's settings: Instructions changed since the base revision");
+    expect(send).not.toHaveBeenCalled();
+    await expect(plugin.definition.onConfigChanged?.({ analysisEnabled: true }, { companyId: COMPANY })).resolves.toBeUndefined();
+    expect(harness.logs.at(-1)).toMatchObject({ level: "warn", message: "arbitration couldn't write the analyst's instructions after a settings change" });
+    write.mockRestore();
   });
 });
 

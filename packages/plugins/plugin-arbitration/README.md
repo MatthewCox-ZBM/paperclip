@@ -129,8 +129,8 @@ an overrule), so it can be run again.
 
    Both texts come from one table, `NEXT_THREAD_READER` in `src/analysis.ts`.
 2. The plugin creates the analyst for the company the first time (a plugin-managed agent, `claude_local`, model
-   `claude-opus-5-5`, effort `xhigh`, run timeout 1,500 seconds, no monthly budget, its instructions in
-   `agents/analyst/AGENTS.md`). The manifest asks for the legacy runner and Claude Code's CLI engine
+   `claude-opus-5-5`, effort `xhigh`, run timeout 1,500 seconds, no monthly budget, its instructions from the
+   settings' **Analyst instructions**, `agents/analyst/AGENTS.md` by default). The manifest asks for the legacy runner and Claude Code's CLI engine
    (`runner: "legacy"`, `adapterConfig.engine: "cli"`); see **The analyst's runner and engine**. Paperclip creates
    every agent paused while it prepares it, so the first click waits
    up to eight seconds for that to finish. The plugin then opens an agent session with the analyst and sends one
@@ -257,11 +257,17 @@ deleted.
 
 ### Settings
 
-**Plugins → Arbitration → Settings** has two switches:
+**Plugins → Arbitration → Settings** has two switches and a text box:
 
 - **Analysis enabled** (on by default): shows **Analyze** on decision records.
 - **Automatic Analysis** (off by default): analyzes a decision when its state changes (see **Automatic Analysis**). It
   needs **Analysis enabled**.
+- **Analyst instructions**: the analyst's `AGENTS.md`, filled with the instructions this plugin version ships
+  (`agents/analyst/AGENTS.md`). The plugin writes the saved text to the analyst, as a new instruction revision, when
+  the settings are saved, when the plugin starts and before each analysis or question
+  (`ctx.agents.managed.setInstructions`), so an edit made on the analyst's own page is replaced. A saved text stays in
+  force across upgrades; empty the box and save to use the shipped instructions again. A failed write refuses the
+  click with the reason; after a settings save it is only logged, and the next analysis writes again.
 
 Save the settings once for each company that uses Analyze: the plugin posts the analysis after the click, outside any
 request, and Paperclip allows that only for a company with saved plugin settings.
@@ -330,7 +336,12 @@ earlier versions closed them), the Ask box, **End conversation**, the terminal c
 reply wasn't saved and the `latest` data key. It needs a server whose agent session events carry their company and,
 on the run's last event, the session id and folder (`AgentSessionEvent` in the plugin SDK). An existing analyst keeps
 its instructions file until a board user resets the agent; each question message carries the answering rules either
-way.
+way. 0.6.0 adds no capability. It sends the decision's exchange whole in the analysis and question messages instead of
+an index, writes the settings' **Analyst instructions** to the analyst (so an existing analyst gets 0.6.0's
+instructions, or the saved ones, at the plugin's start), and opens the page on **Not reviewed or changed**. It needs a
+server whose plugin session messages may be 100,000 characters (`PLUGIN_SESSION_MESSAGE_MAX_CHARS`) and whose plugin
+SDK has `ctx.agents.managed.setInstructions`. On an older server the instructions write fails, so every analysis and
+question is refused with that reason instead of sending a message the server would cut at 12,000 characters.
 
 ## Test
 
