@@ -352,7 +352,8 @@ an index, writes the settings' **Analyst instructions** to the analyst (so an ex
 instructions, or the saved ones, at the plugin's start), and opens the page on **Not reviewed or changed**. It needs a
 server whose plugin session messages may be 100,000 characters (`PLUGIN_SESSION_MESSAGE_MAX_CHARS`) and whose plugin
 SDK has `ctx.agents.managed.setInstructions`. On an older server the instructions write fails, so every analysis and
-question is refused with that reason instead of sending a message the server would cut at 12,000 characters.
+question is refused with that reason instead of sending a message the server would cut at 12,000 characters. 0.6.1
+changes only the list's look (each row's **Issue status** shows as a tag) and adds no capability.
 
 ## Test
 
