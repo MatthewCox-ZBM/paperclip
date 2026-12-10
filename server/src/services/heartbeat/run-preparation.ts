@@ -35,6 +35,7 @@ import {
   CONNECTION_RUNTIME_TOOL_NAMES,
   envBindingSchema,
   isToolConnectionAttentionHealth,
+  PLUGIN_SESSION_MESSAGE_MAX_CHARS,
   type ChatProvider,
   type RoutineRevisionSnapshotV1,
   type SourceTrustMetadata,
@@ -855,14 +856,20 @@ export interface WakeupOptions {
   executionWaitRequestId?: string;
 }
 
-function sanitizeAgentSessionMessageText(value: unknown): string | null {
+function sanitizeAgentSessionMessageText(
+  value: unknown,
+  maxChars: number = MAX_AGENT_SESSION_MESSAGE_CHARS,
+): string | null {
   const text = readNonEmptyString(value);
   if (!text) return null;
-  const redacted = redactSensitiveText(text).slice(
-    0,
-    MAX_AGENT_SESSION_MESSAGE_CHARS,
-  );
+  const redacted = redactSensitiveText(text).slice(0, maxChars);
   return redacted.trim().length > 0 ? redacted : null;
+}
+
+function agentSessionMessageMaxChars(source: unknown): number {
+  return source === "plugin_session"
+    ? PLUGIN_SESSION_MESSAGE_MAX_CHARS
+    : MAX_AGENT_SESSION_MESSAGE_CHARS;
 }
 
 type ManagedMcpGatewayRunConfig = {
@@ -2429,7 +2436,10 @@ export async function buildPaperclipWakePayload(input: {
   const agentMessage = parseObject(
     input.contextSnapshot[PAPERCLIP_AGENT_MESSAGE_KEY],
   );
-  const agentMessageText = sanitizeAgentSessionMessageText(agentMessage.text);
+  const agentMessageText = sanitizeAgentSessionMessageText(
+    agentMessage.text,
+    agentSessionMessageMaxChars(agentMessage.source),
+  );
   const issueSummary =
     input.issueSummary ??
     (issueId
