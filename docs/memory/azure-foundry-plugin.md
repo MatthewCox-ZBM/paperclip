@@ -160,7 +160,10 @@ Foundry support across `shared`, `server`, `ui` and `cli`, plus one plugin packa
 - `server/src/services/foundry-tools-access.ts`: `FOUNDRY_TOOLS_PROXY_PATH = /api/internal/foundry-tools`,
   `FOUNDRY_TOOLS_ENV` (`PAPERCLIP_FOUNDRY_TOOLS_URL`, `PAPERCLIP_FOUNDRY_TOOLS_TOKEN`, `PAPERCLIP_FOUNDRY_RESOURCE`),
   `issueFoundryToolsAccess`, `readFoundryToolsGrant`. The token (`pcfoundrytools_v1.`) is the harness grant plus
-  `runId`, signed with `foundryProxySigningKey(env, "tools")`.
+  `runId`, signed with `foundryProxySigningKey(env, "tools")`. Because it names the run, it differs on every run:
+  `managedAiSessionFingerprintConfig` (`packages/adapter-utils/src/managed-ai-runtime-env.ts`) replaces it with a
+  placeholder, so a Foundry agent's next run on the same task can resume its session. Before that, every Foundry run
+  reported "effective run configuration changed: adapter config" and started fresh.
 - `ai-connection-runtime.ts`: `prepareManagedAiRuntime` takes `runId`; with Foundry routing and a run it adds the three
   variables. They are in `AI_AUTH_ENV_KEYS`. `heartbeat/execution-configuration.ts` passes `run.id`.
 - `server/src/services/foundry-tools-proxy.ts` (route `routes/foundry-tools.ts`, mounted in `app.ts` before

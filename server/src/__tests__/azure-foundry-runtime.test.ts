@@ -14,7 +14,7 @@ import { foundryInferenceProxyRoutes } from "../routes/foundry-inference.js";
 import { foundryToolsProxyRoutes } from "../routes/foundry-tools.js";
 import { AzureCliTokenError, setDefaultAzureCliTokenSourceForTests, type AzureCliSignInState } from "../services/azure-cli-token.js";
 import { isFoundryHostSignInFailure, withFoundryHostHealth } from "../services/foundry-host-sign-in.js";
-import { prepareManagedAiRuntime } from "../services/ai-connection-runtime.js";
+import { managedAiSessionFingerprintConfig, prepareManagedAiRuntime } from "../services/ai-connection-runtime.js";
 import { aiConnectionService } from "../services/ai-connections.js";
 import { runDecisionProvider } from "../services/decision-model-provider.js";
 import { decisionModelService, settingsDecisionTest, type DecisionContext } from "../services/decision-models.js";
@@ -225,6 +225,29 @@ it("gives a run's tools the Foundry tools route, which records each call on the 
     });
   } finally {
     await runtime.cleanup();
+  }
+}, 120_000);
+
+it("gives two runs of a Foundry agent the same session configuration, so the second run can resume the first run's session", async () => {
+  const service = aiConnectionService(db);
+  const saved = await service.save(companyId, owner, {
+    provider: "anthropic", method: "api_key", name: "Session Foundry", ownership: "shared", allAgents: true, agentIds: [], routing,
+  }, "");
+  const binding = { provider: "anthropic", method: "api_key", mode: "shared", connectionId: saved.connectionId, grantId: saved.grantId } as const;
+  const prepare = { companyId, agentId, responsibleUserId: owner, adapterType: "claude_local", binding, config: {} };
+  const [firstRunId, secondRunId] = [randomUUID(), randomUUID()];
+  await db.insert(heartbeatRuns).values([firstRunId, secondRunId].map((id) => ({ id, companyId, agentId, status: "running" as const })));
+
+  const first = await prepareManagedAiRuntime(db, { ...prepare, runId: firstRunId });
+  const second = await prepareManagedAiRuntime(db, { ...prepare, runId: secondRunId });
+  try {
+    const tokens = [first, second].map((runtime) => (runtime.config.env as Record<string, string>).PAPERCLIP_FOUNDRY_TOOLS_TOKEN);
+    expect(tokens[0]).not.toBe(tokens[1]);
+    expect(managedAiSessionFingerprintConfig(second.config, second.home))
+      .toEqual(managedAiSessionFingerprintConfig(first.config, first.home));
+  } finally {
+    await first.cleanup();
+    await second.cleanup();
   }
 }, 120_000);
 
