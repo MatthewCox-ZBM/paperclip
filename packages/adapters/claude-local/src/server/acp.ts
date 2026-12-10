@@ -41,7 +41,7 @@ import {
   commandPathCandidates,
   parseObject,
 } from "@paperclipai/adapter-utils/server-utils";
-import { resolveEnvBillingIdentity, resolveManagedApiKeyBilling } from "./acp-billing.js";
+import { resolveEnvBillingIdentity, resolveManagedApiKeyBilling } from "./billing-identity.js";
 import {
   materializeRemoteClaudeConfig,
   overrideRemoteClaudeLocalPermissionMode,

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createPromptContextFixture } from "@paperclipai/adapter-utils/test-fixtures/prompt-context";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterExecutionContext, AdapterInvocationMeta } from "@paperclipai/adapter-utils";
 import { runChildProcess } from "@paperclipai/adapter-utils/server-utils";
 import { parseAcpxStdoutLine } from "@paperclipai/adapter-utils/acpx-engine/ui";
@@ -1834,8 +1834,19 @@ describe("resolveClaudeAcpBillingIdentity", () => {
   const originalApiKey = process.env.ANTHROPIC_API_KEY;
   const originalBedrock = process.env.CLAUDE_CODE_USE_BEDROCK;
   const originalBedrockBase = process.env.ANTHROPIC_BEDROCK_BASE_URL;
+  const originalFoundry = process.env.CLAUDE_CODE_USE_FOUNDRY;
+
+  // A local run inherits the host's env, so each case starts from a host that routes Claude Code nowhere.
+  beforeEach(() => {
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.CLAUDE_CODE_USE_BEDROCK;
+    delete process.env.ANTHROPIC_BEDROCK_BASE_URL;
+    delete process.env.CLAUDE_CODE_USE_FOUNDRY;
+  });
 
   afterEach(() => {
+    if (originalFoundry === undefined) delete process.env.CLAUDE_CODE_USE_FOUNDRY;
+    else process.env.CLAUDE_CODE_USE_FOUNDRY = originalFoundry;
     if (originalApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
     else process.env.ANTHROPIC_API_KEY = originalApiKey;
     if (originalBedrock === undefined) delete process.env.CLAUDE_CODE_USE_BEDROCK;
@@ -1856,10 +1867,26 @@ describe("resolveClaudeAcpBillingIdentity", () => {
     ).toEqual({ provider: "anthropic", biller: "aws_bedrock", billingType: "metered_api" });
   });
 
-  it("falls back to subscription without API-key or Bedrock auth", () => {
+  it("classifies Claude Code's Foundry switch as metered_api billed to azure_foundry, set for the agent or on the host", () => {
     delete process.env.ANTHROPIC_API_KEY;
     delete process.env.CLAUDE_CODE_USE_BEDROCK;
     delete process.env.ANTHROPIC_BEDROCK_BASE_URL;
+    delete process.env.CLAUDE_CODE_USE_FOUNDRY;
+    const foundry = { provider: "anthropic", biller: "azure_foundry", billingType: "metered_api" };
+    expect(resolveClaudeAcpBillingIdentity({ config: { env: { CLAUDE_CODE_USE_FOUNDRY: "1" } } })).toEqual(foundry);
+    // A service-wide drop-in sets it on the host, and a local run inherits it.
+    process.env.CLAUDE_CODE_USE_FOUNDRY = "true";
+    expect(resolveClaudeAcpBillingIdentity({ config: {} })).toEqual(foundry);
+    // Only the switch routes Claude Code to Foundry; any other value leaves the run on Anthropic.
+    process.env.CLAUDE_CODE_USE_FOUNDRY = "0";
+    expect(resolveClaudeAcpBillingIdentity({ config: {} })).toMatchObject({ biller: "anthropic", billingType: "subscription" });
+  });
+
+  it("falls back to subscription without API-key, Bedrock or Foundry auth", () => {
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.CLAUDE_CODE_USE_BEDROCK;
+    delete process.env.ANTHROPIC_BEDROCK_BASE_URL;
+    delete process.env.CLAUDE_CODE_USE_FOUNDRY;
     expect(resolveClaudeAcpBillingIdentity({ config: {} })).toEqual({
       provider: "anthropic",
       biller: "anthropic",

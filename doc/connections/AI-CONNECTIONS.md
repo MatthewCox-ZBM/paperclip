@@ -1187,7 +1187,11 @@ without a reported cost, one whose final usage never arrived, or a charge whose
 model or tokens differ from its run's usage is skipped and listed. Re-recorded
 charges no longer match, so applying it again changes nothing. The connection only
 names the resource in the pricing evidence: the operation can't tell which runs
-reached Foundry, so choose a period in which they all did.
+reached Foundry, so choose a period in which they all did. Since the same date the
+Claude adapter reads Claude Code's own Foundry switch: a run whose env sets
+`CLAUDE_CODE_USE_FOUNDRY` (in the agent's config, or inherited from the host) is
+billed to `azure_foundry` as metered usage at the cost it reports, as a Bedrock run
+is billed to `aws_bedrock`, so such runs no longer need reclassifying.
 
 The agent's own home (2026-12-07): a managed connection normally runs the agent in a
 private temporary home, and Claude Code with `--setting-sources user`, so a stored
