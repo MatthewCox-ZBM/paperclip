@@ -114,6 +114,15 @@ export function stepLabel(entry: ExchangeEntry): string | null {
   }
 }
 
+/**
+ * The exchange as the record page lists it: newest first, ending with the
+ * issue description. `entries` is in the worker's order, oldest first. The
+ * comment the Analysis panel shows is left out unless the page is focused on it.
+ */
+export function exchangeNewestFirst(entries: readonly ExchangeEntry[], analysisPanelCommentId: string | null): ExchangeEntry[] {
+  return entries.filter((entry) => entry.id !== analysisPanelCommentId || entry.focus).reverse();
+}
+
 export function matchesReviewFilter(state: ReviewState, filter: ReviewFilter): boolean {
   if (filter === "all") return true;
   if (filter === "pending") return state === "unreviewed" || state === "changed";

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   analysisFailureText,
   detailPath,
+  exchangeNewestFirst,
   failureText,
   listPath,
   matchesReviewFilter,
@@ -15,7 +16,7 @@ import {
   streamEventConcernsRecord,
 } from "../src/ui/presentation.js";
 import { exchangeEntries, holderRecords, type RecordRow } from "../src/records.js";
-import { agreementComments, agreementIssue, auditIssue, decisionComments, decisionIssue, issue } from "./fixtures.js";
+import { agreementComments, agreementIssue, auditIssue, comment, decisionComments, decisionIssue, issue } from "./fixtures.js";
 
 function decision(labels: Record<string, string>): RecordRow {
   return holderRecords(issue({ id: "d", kvLabels: { "arbitration.kind": "decision", ...labels } }), null)[0];
@@ -67,6 +68,42 @@ describe("stepLabel", () => {
     expect(entries.map(stepLabel)).toEqual(["Proposal 1", "Verdict: rejected", "Proposal 2", "Verdict: Option A"]);
     const agreement = exchangeEntries(agreementIssue, agreementComments, new Map(), null);
     expect(agreement.map(stepLabel)).toEqual([null, null, "Agreement with the reviewer (finding)", null]);
+  });
+});
+
+describe("exchangeNewestFirst", () => {
+  const analysisComments = [
+    comment({ id: "c-analysis-old", issueId: "d1", body: "Earlier analysis", createdAt: new Date("2026-12-08T21:15:00Z") }),
+    comment({ id: "c-analysis-new", issueId: "d1", body: "Latest analysis", createdAt: new Date("2026-12-08T21:40:00Z") }),
+  ];
+  const ids = (entries: { id: string }[]) => entries.map((entry) => entry.id);
+
+  it("lists the exchange newest first and ends with the issue description", () => {
+    const entries = exchangeEntries(decisionIssue, decisionComments, new Map(), null);
+    expect(ids(exchangeNewestFirst(entries, null))).toEqual(["c-verdict-2", "c-proposal-2", "c-verdict-1", "d1:description"]);
+    const agreement = exchangeNewestFirst(exchangeEntries(agreementIssue, agreementComments, new Map(), null), null);
+    expect(agreement.at(-1)?.source).toBe("description");
+    expect(ids(entries)).toEqual(["d1:description", "c-verdict-1", "c-proposal-2", "c-verdict-2"]);
+  });
+
+  it("leaves out the comment the Analysis panel shows, so the verdict comes first, and keeps superseded analyses at their own time", () => {
+    const entries = exchangeEntries(decisionIssue, [...decisionComments, ...analysisComments], new Map(), null);
+    expect(ids(exchangeNewestFirst(entries, "c-analysis-new"))).toEqual(["c-verdict-2", "c-analysis-old", "c-proposal-2", "c-verdict-1", "d1:description"]);
+  });
+
+  it("keeps the Analysis panel's comment when the page is focused on it", () => {
+    const entries = exchangeEntries(decisionIssue, [...decisionComments, ...analysisComments], new Map(), "c-analysis-n");
+    const listed = exchangeNewestFirst(entries, "c-analysis-new");
+    expect(ids(listed)).toEqual(["c-analysis-new", "c-verdict-2", "c-analysis-old", "c-proposal-2", "c-verdict-1", "d1:description"]);
+    expect(listed[0].focus).toBe(true);
+  });
+
+  it("lists entries with the same time in exactly the reverse of the worker's order", () => {
+    const sameTime = ["c-b", "c-c", "c-a"].map((id) => comment({ id, issueId: "d1" }));
+    const entries = exchangeEntries(decisionIssue, sameTime, new Map(), null);
+    expect(ids(entries)).toEqual(["d1:description", "c-a", "c-b", "c-c"]);
+    expect(exchangeNewestFirst(entries, null)).toEqual([...entries].reverse());
+    expect(ids(entries)).toEqual(["d1:description", "c-a", "c-b", "c-c"]);
   });
 });
 
