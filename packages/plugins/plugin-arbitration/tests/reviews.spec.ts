@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  REVIEW_FILTERS,
   groupReviews,
+  matchesReviewFilter,
   parseReviewInput,
   recordKey,
   reviewStatus,
@@ -87,5 +89,15 @@ describe("sqlReviewStore", () => {
     expect((await store.listForRecord("company-1", "i1", "aaaaaaaa"))[0]).toMatchObject({ commentPrefix: "aaaaaaaa", recordKind: "agreement" });
     expect(await store.listForCompany("company-2")).toEqual([]);
     expect(db.statements.every((statement) => statement.includes("plugin_arbitration_test.decision_reviews"))).toBe(true);
+  });
+});
+
+describe("the Review filter the page and latest share", () => {
+  it("filters pending as not reviewed or changed", () => {
+    expect(REVIEW_FILTERS).toEqual(["all", "pending", "approved", "flagged"]);
+    expect(["unreviewed", "changed", "approved", "flagged"].filter((state) => matchesReviewFilter(state as never, "pending"))).toEqual(["unreviewed", "changed"]);
+    expect(matchesReviewFilter("approved", "approved")).toBe(true);
+    expect(matchesReviewFilter("flagged", "approved")).toBe(false);
+    expect(matchesReviewFilter("changed", "all")).toBe(true);
   });
 });

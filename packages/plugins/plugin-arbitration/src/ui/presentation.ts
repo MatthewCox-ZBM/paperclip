@@ -1,16 +1,13 @@
 import type { StatusBadgeVariant } from "@paperclipai/plugin-sdk/ui";
 import type { AnalysisBadge, AnalysisOrigin, DecisionAnalysis } from "../analysis.js";
+import { QUESTION_MAX_LENGTH, type AnalysisQuestion } from "../questions.js";
 import { PAGE_ROUTE } from "../constants.js";
 import type { RecordKind } from "../contract.js";
-import type { ExchangeEntry, RecordRow, RecordSnapshot } from "../records.js";
-import type { ReviewState, ReviewStatus } from "../reviews.js";
+import { KIND_FILTERS, type ExchangeEntry, type KindFilter, type RecordRow, type RecordSnapshot } from "../records.js";
+import { REVIEW_FILTERS, type ReviewFilter, type ReviewStatus } from "../reviews.js";
 import type { AnalysisStreamEvent } from "../views.js";
 
 export const KIND_LABELS: Record<RecordKind, string> = { decision: "Decision", audit: "Release audit", agreement: "Agreement" };
-export const KIND_FILTERS = ["all", "decision", "audit", "agreement"] as const;
-export type KindFilter = (typeof KIND_FILTERS)[number];
-export const REVIEW_FILTERS = ["all", "pending", "approved", "flagged"] as const;
-export type ReviewFilter = (typeof REVIEW_FILTERS)[number];
 
 export interface Route {
   issueId: string | null;
@@ -123,12 +120,6 @@ export function exchangeNewestFirst(entries: readonly ExchangeEntry[], analysisP
   return entries.filter((entry) => entry.id !== analysisPanelCommentId || entry.focus).reverse();
 }
 
-export function matchesReviewFilter(state: ReviewState, filter: ReviewFilter): boolean {
-  if (filter === "all") return true;
-  if (filter === "pending") return state === "unreviewed" || state === "changed";
-  return state === filter;
-}
-
 export function reviewBadge(status: ReviewStatus): { label: string; status: StatusBadgeVariant } {
   switch (status.state) {
     case "approved":
@@ -186,4 +177,25 @@ export function analysisFailureText(analysis: Pick<DecisionAnalysis, "status" | 
   const what = analysis.status === "interrupted" ? "was interrupted" : "failed";
   const which = analysis.origin === "automatic" ? "last automatic analysis" : "last analysis";
   return `The ${which} ${what}: ${analysis.error ?? "no reason recorded"}`;
+}
+
+export const TERMINAL_COMMAND_NOTE =
+  "Opens a copy of this conversation in the Claude CLI, with your own login, model and permissions. What you ask there doesn't appear here, and the conversation here doesn't change.";
+
+/** Why the Ask button is off for the text typed so far; null when the text can be sent. */
+export function questionBlocker(text: string): string | null {
+  const length = text.trim().length;
+  if (length === 0) return "Write a question first.";
+  if (length > QUESTION_MAX_LENGTH) return `A question is at most ${QUESTION_MAX_LENGTH} characters; this one is ${length}.`;
+  return null;
+}
+
+export function questionFailureText(question: Pick<AnalysisQuestion, "status" | "error">): string {
+  const what = question.status === "interrupted" ? "was interrupted" : "failed";
+  return `This question ${what}: ${question.error ?? "no reason recorded"}`;
+}
+
+/** The analysis whose comment this is, for an earlier analysis's thread and terminal command under its comment. */
+export function analysisOfComment(analyses: readonly DecisionAnalysis[], commentId: string): DecisionAnalysis | null {
+  return analyses.find((analysis) => analysis.commentId === commentId) ?? null;
 }

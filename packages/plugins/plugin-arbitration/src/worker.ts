@@ -13,6 +13,7 @@ import {
 import {
   ANALYSIS_ACTIVITY_ACTION,
   ANALYSIS_HISTORY_MAX_CHARS,
+  CONVERSATION_ENDED,
   INTERRUPTED_BY_RESTART,
   INTERRUPTED_BY_TIMEOUT,
   analysisCommentBody,
@@ -25,8 +26,10 @@ import {
   confirmationRefusal,
   effectiveAnalysis,
   historySize,
+  postedAnalysisComment,
   sqlAnalysisStore,
   staleCutoff,
+  supersededConversations,
   waitForAnalystSetup,
   withScopeRetry,
   type AnalysisOrigin,
@@ -36,11 +39,33 @@ import {
   type DecisionAnalysis,
 } from "./analysis.js";
 import { ACTION_KEYS, ANALYST_AGENT_KEY, CONFIG_KEYS, DATA_KEYS, PLUGIN_ID, analysisStreamChannel } from "./constants.js";
-import { AGREEMENT_ID_LENGTH } from "./contract.js";
+import { AGREEMENT_ID_LENGTH, oneOf } from "./contract.js";
 import {
+  CONVERSATION_ENDED_ACTIVITY_ACTION,
+  NOT_NEWEST_ANALYSIS,
+  QUESTION_ACTIVITY_ACTION,
+  QUESTION_INTERRUPTED_BY_RESTART,
+  QUESTION_INTERRUPTED_BY_TIMEOUT,
+  QUESTION_RUNNING,
+  buildQuestionMessage,
+  checkAnswer,
+  commentsSince,
+  conversationView,
+  effectiveQuestion,
+  parseQuestion,
+  sqlQuestionStore,
+  type AnalysisQuestion,
+  type QuestionFinish,
+  type QuestionStore,
+} from "./questions.js";
+import {
+  KIND_FILTERS,
+  RECORD_STATES,
   agentSummaries,
   exchangeEntries,
   holderRecords,
+  iso,
+  matchesKindFilter,
   matchesProject,
   recordKind,
   recordSnapshot,
@@ -50,7 +75,9 @@ import {
 } from "./records.js";
 import {
   REVIEW_ACTIVITY_ACTION,
+  REVIEW_FILTERS,
   groupReviews,
+  matchesReviewFilter,
   parseReviewInput,
   recordKey,
   reviewStatus,
@@ -61,7 +88,10 @@ import {
 import type {
   AnalysisStreamEvent,
   AnalyzeResult,
+  AskResult,
+  EndConversationResult,
   ExchangeView,
+  LatestView,
   ProjectOption,
   RecordsView,
   ReviewResult,
@@ -82,6 +112,7 @@ const UNAVAILABLE_ANALYST_STATUSES: ReadonlySet<string> = new Set(["paused", "te
 interface Stores {
   reviews: ReviewStore;
   analyses: AnalysisStore;
+  questions: QuestionStore;
 }
 
 interface AnalysisJob {
@@ -89,6 +120,9 @@ interface AnalysisJob {
   agentName: string;
   sessionId: string;
 }
+
+/** Results whose save failed after the retries, per company, saved again at that company's next page load or action. */
+const keptSaves = new Map<string, Map<string, () => Promise<void>>>();
 
 function requiredString(params: Record<string, unknown>, key: string): string {
   const value = params[key];
@@ -154,15 +188,49 @@ function analystRefusal(agent: Agent | null): string | null {
   return analystStatusRefusal(agent) ?? analystLaneRefusal(agent);
 }
 
-function publishAnalysis(ctx: PluginContext, analysis: DecisionAnalysis, status: AnalysisStatus): void {
-  const channel = analysisStreamChannel(analysis.companyId);
-  const event: AnalysisStreamEvent = { issueId: analysis.issueId, analysisId: analysis.id, status, origin: analysis.origin };
+function publish(ctx: PluginContext, companyId: string, event: AnalysisStreamEvent): void {
+  const channel = analysisStreamChannel(companyId);
   try {
-    ctx.streams.open(channel, analysis.companyId);
+    ctx.streams.open(channel, companyId);
     ctx.streams.emit(channel, event);
   } catch (error) {
-    ctx.logger.warn("arbitration analysis status was not streamed", { analysisId: analysis.id, error: errorText(error) });
+    ctx.logger.warn("arbitration status was not streamed", { analysisId: event.analysisId, error: errorText(error) });
   }
+}
+
+function publishAnalysis(ctx: PluginContext, analysis: DecisionAnalysis, status: AnalysisStatus, extra: Partial<AnalysisStreamEvent> = {}): void {
+  publish(ctx, analysis.companyId, { issueId: analysis.issueId, analysisId: analysis.id, status, origin: analysis.origin, ...extra });
+}
+
+/**
+ * Saves a result with the scope retries; when the save still fails, keeps it
+ * in memory and logs it, so the company's next page load or action saves it.
+ * Each save must be safe to run twice.
+ */
+async function saveOrKeep(ctx: PluginContext, companyId: string, key: string, save: () => Promise<void>): Promise<void> {
+  try {
+    await withScopeRetry(save);
+  } catch (error) {
+    ctx.logger.error("arbitration kept a result it couldn't save", { key, error: errorText(error) });
+    const saves = keptSaves.get(companyId) ?? new Map<string, () => Promise<void>>();
+    saves.set(key, save);
+    keptSaves.set(companyId, saves);
+  }
+}
+
+async function saveKeptResults(ctx: PluginContext, companyId: string): Promise<void> {
+  const saves = keptSaves.get(companyId);
+  if (!saves) return;
+  for (const [key, save] of [...saves]) {
+    try {
+      await save();
+      saves.delete(key);
+      ctx.logger.info("arbitration saved a kept result", { key });
+    } catch (error) {
+      ctx.logger.warn("arbitration still can't save a kept result", { key, error: errorText(error) });
+    }
+  }
+  if (saves.size === 0) keptSaves.delete(companyId);
 }
 
 async function listAllIssues(ctx: PluginContext, companyId: string): Promise<Issue[]> {
@@ -191,6 +259,7 @@ function withReview(row: RecordRow, reviews: readonly DecisionReview[]): Reviewe
 async function loadRecords(ctx: PluginContext, stores: Stores, params: Record<string, unknown>): Promise<RecordsView> {
   const companyId = requiredString(params, "companyId");
   const filter = parseProjectFilter(optionalString(params, "project"));
+  await saveKeptResults(ctx, companyId);
   const [rows, projects, agents, reviews] = await Promise.all([
     companyRecords(ctx, companyId),
     ctx.projects.list({ companyId }),
@@ -231,44 +300,169 @@ async function findRecord(ctx: PluginContext, companyId: string, issueId: string
   return { issue, comments, record };
 }
 
-async function decisionAnalysisView(
+interface AnalystReading {
+  agent: Agent | null;
+  lookupRefusal: string | null;
+}
+
+async function readAnalyst(ctx: PluginContext, companyId: string): Promise<AnalystReading> {
+  try {
+    return { agent: (await ctx.agents.managed.get(ANALYST_AGENT_KEY, companyId)).agent, lookupRefusal: null };
+  } catch (error) {
+    return { agent: null, lookupRefusal: `Paperclip couldn't read the Arbitration Analyst: ${errorText(error)}` };
+  }
+}
+
+async function decisionViews(
   ctx: PluginContext,
   companyId: string,
   record: RecordRow,
   analyses: DecisionAnalysis[],
-): Promise<AnalysisView> {
-  let agent: Agent | null = null;
-  let lookupRefusal: string | null = null;
-  try {
-    agent = (await ctx.agents.managed.get(ANALYST_AGENT_KEY, companyId)).agent;
-  } catch (error) {
-    lookupRefusal = `Paperclip couldn't read the Arbitration Analyst: ${errorText(error)}`;
-  }
-  const analyst = agent ? { id: agent.id, name: agent.name, status: agent.status } : null;
+  questions: AnalysisQuestion[],
+): Promise<Pick<ExchangeView, "analysis" | "conversation">> {
+  const { agent, lookupRefusal } = await readAnalyst(ctx, companyId);
+  const now = new Date();
   const refusal = settingsRefusal(companyId) ?? lookupRefusal ?? analystRefusal(agent);
-  return analysisView(record, analyses, analyst, refusal, new Date());
+  const questionRunning = questions.some((question) => effectiveQuestion(question, now).status === "running");
+  const analyst = agent ? { id: agent.id, name: agent.name, status: agent.status } : null;
+  return {
+    analysis: analysisView(record, analyses, analyst, refusal ?? (questionRunning ? QUESTION_RUNNING : null), now),
+    conversation: conversationView({ analyses: analyses.map((analysis) => effectiveAnalysis(analysis, now)), questions, analyst: agent, refusal, now }),
+  };
+}
+
+async function logAnalyzed(ctx: PluginContext, analysis: DecisionAnalysis, commentId: string, runId: string | null, repaired: boolean): Promise<void> {
+  await ctx.activity.log({
+    companyId: analysis.companyId,
+    message: ANALYSIS_ACTIVITY_ACTION,
+    entityType: "issue",
+    entityId: analysis.issueId,
+    metadata: {
+      analysisId: analysis.id,
+      commentId,
+      runId,
+      analystAgentId: analysis.agentId,
+      recordState: analysis.recordState,
+      recordProposal: analysis.recordProposal,
+      recordOption: analysis.recordOption,
+      origin: analysis.origin,
+      requestedByUserId: analysis.requestedByUserId,
+      ...(repaired ? { recordedFromPostedComment: true } : {}),
+    },
+  });
+}
+
+/** Closes an agent session and marks the analyses on it closed. A session Paperclip no longer has counts as closed. */
+async function endSession(ctx: PluginContext, stores: Stores, companyId: string, sessionId: string): Promise<string> {
+  await ctx.agents.sessions.close(sessionId, companyId).catch((error: unknown) => {
+    if (!/session not found/i.test(errorText(error))) throw error;
+  });
+  const closedAt = new Date().toISOString();
+  await stores.analyses.closeConversation(companyId, sessionId, closedAt);
+  return closedAt;
+}
+
+/** Keeps one conversation open per decision: the newest done analysis's (`supersededConversations`). */
+async function closeSupersededConversations(ctx: PluginContext, stores: Stores, companyId: string, issueId: string): Promise<void> {
+  for (const analysis of supersededConversations(await stores.analyses.listForIssue(companyId, issueId))) {
+    try {
+      await endSession(ctx, stores, companyId, analysis.sessionId!);
+    } catch (error) {
+      ctx.logger.warn("arbitration analysis conversation did not close", { analysisId: analysis.id, error: errorText(error) });
+    }
+  }
+}
+
+/**
+ * Records as done each analysis that isn't but whose run's comment is on the
+ * issue: its save failed, or the worker restarted after posting it.
+ */
+async function recordPostedAnalyses(
+  ctx: PluginContext,
+  stores: Stores,
+  record: RecordRow,
+  comments: IssueComment[],
+  analyses: DecisionAnalysis[],
+): Promise<DecisionAnalysis[]> {
+  const companyId = analyses[0]?.companyId;
+  if (!companyId) return analyses;
+  const claimed = new Set(analyses.flatMap((analysis) => (analysis.commentId ? [analysis.commentId] : [])));
+  let recorded = 0;
+  try {
+    for (const analysis of analyses) {
+      const comment = postedAnalysisComment(analysis, comments, claimed);
+      if (!comment || !(await stores.analyses.markPosted(analysis.id, comment.id, iso(comment.createdAt) ?? new Date().toISOString()))) continue;
+      claimed.add(comment.id);
+      recorded += 1;
+      ctx.logger.info("arbitration recorded a posted analysis", { analysisId: analysis.id, issueId: record.issueId, commentId: comment.id });
+      await logAnalyzed(ctx, analysis, comment.id, analysis.runId, true);
+    }
+    if (recorded === 0) return analyses;
+    await closeSupersededConversations(ctx, stores, companyId, record.issueId);
+    return await stores.analyses.listForIssue(companyId, record.issueId);
+  } catch (error) {
+    ctx.logger.warn("arbitration couldn't record a posted analysis", { issueId: record.issueId, error: errorText(error) });
+    return analyses;
+  }
 }
 
 async function loadExchange(ctx: PluginContext, stores: Stores, params: Record<string, unknown>): Promise<ExchangeView> {
   const companyId = requiredString(params, "companyId");
   const prefix = optionalString(params, "comment");
+  await saveKeptResults(ctx, companyId);
   const { issue, comments, record } = await findRecord(ctx, companyId, requiredString(params, "issueId"), prefix);
   const isDecision = record.kind === "decision";
-  const [agents, reviews, analyses] = await Promise.all([
+  const [agents, reviews, stored, questions] = await Promise.all([
     ctx.agents.list({ companyId }),
     stores.reviews.listForRecord(companyId, record.issueId, record.commentPrefix),
     isDecision ? stores.analyses.listForIssue(companyId, record.issueId) : Promise.resolve([]),
+    isDecision ? stores.questions.listForIssue(companyId, record.issueId) : Promise.resolve([]),
   ]);
+  const analyses = isDecision ? await recordPostedAnalyses(ctx, stores, record, comments, stored) : [];
   const summaries = agentSummaries(agents);
   const project = record.projectId ? await ctx.projects.get(record.projectId, companyId) : null;
+  const views = isDecision ? await decisionViews(ctx, companyId, record, analyses, questions) : { analysis: null, conversation: null };
   return {
     record: withReview(record, reviews),
     projectName: project?.name ?? null,
     entries: exchangeEntries(issue, comments, summaries, prefix),
     agents: [...summaries.values()],
     reviews,
-    analysis: isDecision ? await decisionAnalysisView(ctx, companyId, record, analyses) : null,
+    ...views,
   };
+}
+
+function choice<T extends string>(params: Record<string, unknown>, key: string, values: readonly T[]): T | null {
+  const value = optionalString(params, key);
+  if (value === null) return null;
+  const known = oneOf(values, value);
+  if (!known) throw new Error(`${key} must be one of: ${values.join(", ")}`);
+  return known;
+}
+
+/** The newest record that matches the Arbitration page's filters and a state, as `paperclipai arbitration latest` asks. */
+async function loadLatest(ctx: PluginContext, stores: Stores, params: Record<string, unknown>): Promise<LatestView> {
+  const companyId = requiredString(params, "companyId");
+  const kind = choice(params, "kind", KIND_FILTERS) ?? "all";
+  const review = choice(params, "review", REVIEW_FILTERS) ?? "all";
+  const state = choice(params, "state", RECORD_STATES);
+  const project = parseProjectFilter(optionalString(params, "project"));
+  await saveKeptResults(ctx, companyId);
+  const [rows, reviews] = await Promise.all([companyRecords(ctx, companyId), stores.reviews.listForCompany(companyId)]);
+  const byRecord = groupReviews(reviews);
+  const matching = rows
+    .filter((row) => matchesProject(row, project) && matchesKindFilter(row, kind) && (state === null || row.state === state))
+    .map((row) => withReview(row, byRecord.get(recordKey(row.issueId, row.commentPrefix)) ?? []))
+    .filter((row) => matchesReviewFilter(row.review.state, review));
+  const newest = matching[0];
+  if (!newest) return { matches: 0, record: null, exchange: null };
+  const exchange = await loadExchange(ctx, stores, { companyId, issueId: newest.issueId, comment: newest.commentPrefix });
+  return { matches: matching.length, record: exchange.record, exchange };
+}
+
+function boardUser(context: PluginPerformActionContext, params: Record<string, unknown>, what: string): { companyId: string; userId: string } {
+  if (context.actor.type !== "user" || !context.actor.userId) throw new Error(`Only a board user can ${what}`);
+  return { companyId: context.companyId ?? requiredString(params, "companyId"), userId: context.actor.userId };
 }
 
 async function recordReview(
@@ -277,10 +471,8 @@ async function recordReview(
   params: Record<string, unknown>,
   context: PluginPerformActionContext,
 ): Promise<ReviewResult> {
-  if (context.actor.type !== "user" || !context.actor.userId) {
-    throw new Error("Only a board user can review a decision");
-  }
-  const companyId = context.companyId ?? requiredString(params, "companyId");
+  const { companyId, userId } = boardUser(context, params, "review a decision");
+  await saveKeptResults(ctx, companyId);
   const input = parseReviewInput(params);
   const { record } = await findRecord(ctx, companyId, input.issueId, input.commentPrefix);
   const review: DecisionReview = {
@@ -292,7 +484,7 @@ async function recordReview(
     ...recordSnapshot(record),
     verdict: input.verdict,
     note: input.note,
-    reviewerUserId: context.actor.userId,
+    reviewerUserId: userId,
     createdAt: new Date().toISOString(),
   };
   await stores.reviews.add(review);
@@ -323,25 +515,29 @@ async function failAnalysis(
   error: string,
   runId: string | null,
 ): Promise<void> {
-  await withScopeRetry(() => store.finish(analysis.id, { status: "failed", runId, error, finishedAt: new Date().toISOString() }));
   ctx.logger.warn("arbitration analysis failed", { analysisId: analysis.id, issueId: analysis.issueId, origin: analysis.origin, runId, error });
-  publishAnalysis(ctx, analysis, "failed");
+  const finishedAt = new Date().toISOString();
+  await saveOrKeep(ctx, analysis.companyId, `analysis:${analysis.id}`, async () => {
+    await store.finish(analysis.id, { status: "failed", runId, error, finishedAt });
+    publishAnalysis(ctx, analysis, "failed");
+  });
 }
 
 async function settleAnalysis(ctx: PluginContext, stores: Stores, job: AnalysisJob, event: AgentSessionEvent): Promise<void> {
-  await postAnalysis(ctx, stores.analyses, job, event);
+  await postAnalysis(ctx, stores, job, event);
   await queueAutomaticAnalysis(ctx, stores, job.analysis.companyId, job.analysis.issueId);
 }
 
-async function postAnalysis(ctx: PluginContext, store: AnalysisStore, job: AnalysisJob, event: AgentSessionEvent): Promise<void> {
+/** Posts the analyst's synopsis as its comment and records the analysis done. Its conversation stays open for questions. */
+async function postAnalysis(ctx: PluginContext, stores: Stores, job: AnalysisJob, event: AgentSessionEvent): Promise<void> {
   const { analysis } = job;
   if (event.eventType === "error") {
-    await failAnalysis(ctx, store, analysis, `The analyst's run ended without a reply: ${event.message ?? "no reason given"}.`, event.runId);
+    await failAnalysis(ctx, stores.analyses, analysis, `The analyst's run ended without a reply: ${event.message ?? "no reason given"}.`, event.runId);
     return;
   }
   const reply = checkReply(event.message);
   if (!reply.ok) {
-    await failAnalysis(ctx, store, analysis, reply.reason, event.runId);
+    await failAnalysis(ctx, stores.analyses, analysis, reply.reason, event.runId);
     return;
   }
   const body = analysisCommentBody({
@@ -358,34 +554,20 @@ async function postAnalysis(ctx: PluginContext, store: AnalysisStore, job: Analy
     );
     commentId = comment.id;
   } catch (error) {
-    await failAnalysis(ctx, store, analysis, `Paperclip refused the analysis comment: ${errorText(error)}`, event.runId);
+    await failAnalysis(ctx, stores.analyses, analysis, `Paperclip refused the analysis comment: ${errorText(error)}`, event.runId);
     return;
   }
-  await withScopeRetry(() =>
-    store.finish(analysis.id, { status: "done", runId: event.runId, commentId, finishedAt: new Date().toISOString() }),
-  );
-  publishAnalysis(ctx, analysis, "done");
-  await withScopeRetry(() =>
-    ctx.activity.log({
-      companyId: analysis.companyId,
-      message: ANALYSIS_ACTIVITY_ACTION,
-      entityType: "issue",
-      entityId: analysis.issueId,
-      metadata: {
-        analysisId: analysis.id,
-        commentId,
-        runId: event.runId,
-        analystAgentId: analysis.agentId,
-        recordState: analysis.recordState,
-        recordProposal: analysis.recordProposal,
-        recordOption: analysis.recordOption,
-        origin: analysis.origin,
-        requestedByUserId: analysis.requestedByUserId,
-      },
-    }),
-  );
-  await ctx.agents.sessions.close(job.sessionId, analysis.companyId).catch((error) => {
-    ctx.logger.warn("arbitration analysis session did not close", { analysisId: analysis.id, error: errorText(error) });
+  const adapterSessionId = event.adapterSessionId ?? null;
+  const workspaceCwd = event.workspaceCwd ?? null;
+  const finishedAt = new Date().toISOString();
+  await saveOrKeep(ctx, analysis.companyId, `analysis:${analysis.id}`, async () => {
+    const finished = await stores.analyses.finish(analysis.id, { status: "done", runId: event.runId, commentId, finishedAt, adapterSessionId, workspaceCwd });
+    if (!finished) await stores.analyses.updateConversation(analysis.id, adapterSessionId, workspaceCwd);
+    publishAnalysis(ctx, analysis, "done");
+    if (finished) await logAnalyzed(ctx, analysis, commentId, event.runId, false);
+  });
+  await closeSupersededConversations(ctx, stores, analysis.companyId, analysis.issueId).catch((error: unknown) => {
+    ctx.logger.warn("arbitration couldn't close superseded conversations", { analysisId: analysis.id, error: errorText(error) });
   });
 }
 
@@ -484,10 +666,21 @@ async function beginAnalysis(ctx: PluginContext, stores: Stores, request: Analys
     companyId,
     startedBefore: staleCutoff(now),
   });
-  const [agents, previous] = await Promise.all([
+  await stores.questions.interruptRunning({
+    error: QUESTION_INTERRUPTED_BY_TIMEOUT,
+    finishedAt: now.toISOString(),
+    companyId,
+    startedBefore: staleCutoff(now),
+  });
+  const [agents, previous, questions] = await Promise.all([
     ctx.agents.list({ companyId }),
     stores.analyses.listForIssue(companyId, record.issueId),
+    stores.questions.listForIssue(companyId, record.issueId),
   ]);
+  if (questions.some((question) => question.status === "running")) {
+    if (origin === "click") throw new Error(QUESTION_RUNNING);
+    return null;
+  }
   const built = promptFor(record, exchangeEntries(issue, comments, agentSummaries(agents), null), previous);
   if (built.refusal !== null && origin === "click") throw new Error(built.refusal);
   const agent = await readyAnalyst(ctx, companyId);
@@ -508,6 +701,9 @@ async function beginAnalysis(ctx: PluginContext, stores: Stores, request: Analys
     requestedByUserId: request.requestedByUserId,
     createdAt: now.toISOString(),
     finishedAt: null,
+    conversationClosedAt: null,
+    adapterSessionId: null,
+    workspaceCwd: null,
   };
   if (!(await stores.analyses.startRunning(analysis))) {
     if (origin === "click") throw new Error("An analysis of this decision is already running");
@@ -535,19 +731,166 @@ async function startAnalysis(
   params: Record<string, unknown>,
   context: PluginPerformActionContext,
 ): Promise<AnalyzeResult> {
-  if (context.actor.type !== "user" || !context.actor.userId) {
-    throw new Error("Only a board user can analyze a decision");
-  }
-  const companyId = context.companyId ?? requiredString(params, "companyId");
+  const { companyId, userId } = boardUser(context, params, "analyze a decision");
+  await saveKeptResults(ctx, companyId);
   const settings = settingsRefusal(companyId);
   if (settings) throw new Error(settings);
   const { issue, comments, record } = await findRecord(ctx, companyId, requiredString(params, "issueId"), null);
   if (record.kind !== "decision") throw new Error("Only a decision can be analyzed");
   const unconfirmed = confirmationRefusal(record.state);
   if (unconfirmed && params.confirmOpen !== true) throw new Error(unconfirmed);
-  const result = await beginAnalysis(ctx, stores, { companyId, issue, comments, record, origin: "click", requestedByUserId: context.actor.userId });
+  const result = await beginAnalysis(ctx, stores, { companyId, issue, comments, record, origin: "click", requestedByUserId: userId });
   if (!result) throw new Error("The analysis didn't start");
   return result;
+}
+
+interface QuestionJob {
+  question: AnalysisQuestion;
+  analysis: DecisionAnalysis;
+}
+
+async function finishQuestion(
+  ctx: PluginContext,
+  stores: Stores,
+  job: QuestionJob,
+  finish: QuestionFinish,
+  event: AgentSessionEvent | null,
+): Promise<void> {
+  const { question, analysis } = job;
+  if (finish.status !== "done") ctx.logger.warn("arbitration question failed", { questionId: question.id, analysisId: analysis.id, runId: finish.runId ?? null, error: finish.error });
+  await saveOrKeep(ctx, question.companyId, `question:${question.id}`, async () => {
+    const finished = await stores.questions.finish(question.id, finish);
+    if (finish.status === "done" && event) {
+      await stores.analyses.updateConversation(analysis.id, event.adapterSessionId ?? null, event.workspaceCwd ?? null);
+    }
+    publishAnalysis(ctx, analysis, finish.status, { questionId: question.id });
+    if (!finished || finish.status !== "done") return;
+    await ctx.activity.log({
+      companyId: question.companyId,
+      message: QUESTION_ACTIVITY_ACTION,
+      entityType: "issue",
+      entityId: question.issueId,
+      metadata: { questionId: question.id, analysisId: analysis.id, runId: finish.runId ?? null, analystAgentId: analysis.agentId, askedByUserId: question.askedByUserId },
+    });
+  });
+}
+
+async function settleQuestion(ctx: PluginContext, stores: Stores, job: QuestionJob, event: AgentSessionEvent): Promise<void> {
+  const finishedAt = new Date().toISOString();
+  const reply = event.eventType === "error"
+    ? { ok: false as const, reason: `The analyst's run ended without an answer: ${event.message ?? "no reason given"}.` }
+    : checkAnswer(event.message);
+  const finish: QuestionFinish = reply.ok
+    ? { status: "done", runId: event.runId, answer: reply.answer, finishedAt }
+    : { status: "failed", runId: event.runId, error: reply.reason, finishedAt };
+  await finishQuestion(ctx, stores, job, finish, event);
+  await queueAutomaticAnalysis(ctx, stores, job.question.companyId, job.question.issueId);
+}
+
+function questionEventHandler(ctx: PluginContext, stores: Stores, job: QuestionJob) {
+  let settled = false;
+  return (event: AgentSessionEvent): Promise<void> | void => {
+    if (settled || (event.eventType !== "done" && event.eventType !== "error")) return;
+    settled = true;
+    return settleQuestion(ctx, stores, job, event).catch((error) => {
+      ctx.logger.error("arbitration question could not be settled", { questionId: job.question.id, error: errorText(error) });
+    });
+  };
+}
+
+/**
+ * Sends a board user's question about the decision's newest done analysis to
+ * the analyst, in that analysis's own conversation. The answer is saved in
+ * the plugin only: nothing is posted on the issue.
+ */
+async function askQuestion(
+  ctx: PluginContext,
+  stores: Stores,
+  params: Record<string, unknown>,
+  context: PluginPerformActionContext,
+): Promise<AskResult> {
+  const { companyId, userId } = boardUser(context, params, "ask about a decision");
+  await saveKeptResults(ctx, companyId);
+  const settings = settingsRefusal(companyId);
+  if (settings) throw new Error(settings);
+  const text = parseQuestion(params.question);
+  const analysisId = requiredString(params, "analysisId");
+  const { comments, record } = await findRecord(ctx, companyId, requiredString(params, "issueId"), null);
+  if (record.kind !== "decision") throw new Error("Only a decision's analysis takes questions");
+  const now = new Date();
+  await stores.questions.interruptRunning({ error: QUESTION_INTERRUPTED_BY_TIMEOUT, finishedAt: now.toISOString(), companyId, startedBefore: staleCutoff(now) });
+  const analyses = (await stores.analyses.listForIssue(companyId, record.issueId)).map((analysis) => effectiveAnalysis(analysis, now));
+  const analysis = analyses.find((candidate) => candidate.status === "done");
+  if (!analysis || analysis.id !== analysisId) throw new Error(NOT_NEWEST_ANALYSIS);
+  const sessionId = analysis.sessionId;
+  if (!sessionId || analysis.conversationClosedAt) throw new Error(CONVERSATION_ENDED);
+  if (analyses.some((candidate) => candidate.status === "running")) throw new Error("An analysis of this decision is running.");
+  const { agent, lookupRefusal } = await readAnalyst(ctx, companyId);
+  const refusal = lookupRefusal ?? analystRefusal(agent);
+  if (refusal) throw new Error(refusal);
+  const analysisCommentIds = new Set(analyses.flatMap((candidate) => (candidate.commentId ? [candidate.commentId] : [])));
+  const prompt = buildQuestionMessage({ record, analysis, addedCommentIds: commentsSince(analysis, comments, analysisCommentIds), question: text });
+  const question: AnalysisQuestion = {
+    id: randomUUID(),
+    companyId,
+    issueId: record.issueId,
+    analysisId: analysis.id,
+    question: text,
+    askedByUserId: userId,
+    status: "running",
+    answer: null,
+    runId: null,
+    error: null,
+    createdAt: now.toISOString(),
+    finishedAt: null,
+  };
+  if (!(await stores.questions.startRunning(question))) throw new Error(QUESTION_RUNNING);
+  const job: QuestionJob = { question, analysis };
+  try {
+    const { runId } = await ctx.agents.sessions.sendMessage(sessionId, companyId, {
+      prompt,
+      reason: "Arbitration decision question",
+      onEvent: questionEventHandler(ctx, stores, job),
+    });
+    await stores.questions.attachRun(question.id, runId);
+    publishAnalysis(ctx, analysis, "running", { questionId: question.id });
+    return { questionId: question.id, analysisId: analysis.id, runId };
+  } catch (error) {
+    const ended = /session not found/i.test(errorText(error));
+    if (ended) await stores.analyses.closeConversation(companyId, sessionId, new Date().toISOString());
+    const reason = ended ? CONVERSATION_ENDED : `Paperclip didn't start the analyst's run: ${errorText(error)}`;
+    await finishQuestion(ctx, stores, job, { status: "failed", error: reason, finishedAt: new Date().toISOString() }, null);
+    throw new Error(reason);
+  }
+}
+
+/** Closes the analysis's conversation at a board user's request. Its thread stays on the page, read only. */
+async function endConversation(
+  ctx: PluginContext,
+  stores: Stores,
+  params: Record<string, unknown>,
+  context: PluginPerformActionContext,
+): Promise<EndConversationResult> {
+  const { companyId, userId } = boardUser(context, params, "end a conversation");
+  await saveKeptResults(ctx, companyId);
+  const analysisId = requiredString(params, "analysisId");
+  const { record } = await findRecord(ctx, companyId, requiredString(params, "issueId"), null);
+  const analysis = (await stores.analyses.listForIssue(companyId, record.issueId)).find((candidate) => candidate.id === analysisId);
+  if (!analysis || analysis.status !== "done" || !analysis.sessionId) throw new Error("This analysis has no conversation to end");
+  if (analysis.conversationClosedAt) return { analysisId, conversationClosedAt: analysis.conversationClosedAt };
+  const now = new Date();
+  const questions = await stores.questions.listForIssue(companyId, record.issueId);
+  if (questions.some((question) => effectiveQuestion(question, now).status === "running")) throw new Error(QUESTION_RUNNING);
+  const conversationClosedAt = await endSession(ctx, stores, companyId, analysis.sessionId);
+  await ctx.activity.log({
+    companyId,
+    message: CONVERSATION_ENDED_ACTIVITY_ACTION,
+    entityType: "issue",
+    entityId: record.issueId,
+    metadata: { analysisId, endedByUserId: userId },
+  });
+  publishAnalysis(ctx, analysis, analysis.status, { conversationEnded: true });
+  return { analysisId, conversationClosedAt };
 }
 
 /**
@@ -600,11 +943,15 @@ const plugin = definePlugin({
   multiCompanyConfig: true,
 
   async setup(ctx) {
-    const stores: Stores = { reviews: sqlReviewStore(ctx.db), analyses: sqlAnalysisStore(ctx.db) };
+    const stores: Stores = { reviews: sqlReviewStore(ctx.db), analyses: sqlAnalysisStore(ctx.db), questions: sqlQuestionStore(ctx.db) };
+    keptSaves.clear();
     ctx.data.register(DATA_KEYS.records, (params) => loadRecords(ctx, stores, params));
     ctx.data.register(DATA_KEYS.exchange, (params) => loadExchange(ctx, stores, params));
+    ctx.data.register(DATA_KEYS.latest, (params) => loadLatest(ctx, stores, params));
     ctx.actions.register(ACTION_KEYS.review, (params, context) => recordReview(ctx, stores, params, context));
     ctx.actions.register(ACTION_KEYS.analyze, (params, context) => startAnalysis(ctx, stores, params, context));
+    ctx.actions.register(ACTION_KEYS.ask, (params, context) => askQuestion(ctx, stores, params, context));
+    ctx.actions.register(ACTION_KEYS.endConversation, (params, context) => endConversation(ctx, stores, params, context));
     ctx.events.on("issue.updated", (event) => onIssueUpdated(ctx, stores, event));
     try {
       const interrupted = await stores.analyses.interruptRunning({
@@ -613,9 +960,15 @@ const plugin = definePlugin({
         companyId: null,
         startedBefore: null,
       });
-      if (interrupted > 0) ctx.logger.info("arbitration marked analyses interrupted by the restart", { interrupted });
+      const questions = await stores.questions.interruptRunning({
+        error: QUESTION_INTERRUPTED_BY_RESTART,
+        finishedAt: new Date().toISOString(),
+        companyId: null,
+        startedBefore: null,
+      });
+      if (interrupted + questions > 0) ctx.logger.info("arbitration marked runs interrupted by the restart", { interrupted, questions });
     } catch (error) {
-      ctx.logger.error("arbitration couldn't mark running analyses interrupted", { error: errorText(error) });
+      ctx.logger.error("arbitration couldn't mark running analyses and questions interrupted", { error: errorText(error) });
     }
     ctx.logger.info("arbitration ready");
   },

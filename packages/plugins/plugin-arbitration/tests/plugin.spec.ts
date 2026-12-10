@@ -4,9 +4,16 @@ import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/tes
 import { ACTION_KEYS, ANALYST_AGENT_KEY, DATA_KEYS, analysisStreamChannel } from "../src/constants.js";
 import manifest from "../src/manifest.js";
 import plugin, { ISSUE_PAGE_SIZE, analysisEnabled, analysisTaskKey, automaticAnalysisEnabled, parseProjectFilter } from "../src/worker.js";
-import { ANALYSIS_ACTIVITY_ACTION, INTERRUPTED_BY_RESTART, confirmationQuestion, confirmationRefusal } from "../src/analysis.js";
+import { ANALYSIS_ACTIVITY_ACTION, CONVERSATION_ENDED, INTERRUPTED_BY_RESTART, confirmationQuestion, confirmationRefusal } from "../src/analysis.js";
+import {
+  CONVERSATION_ENDED_ACTIVITY_ACTION,
+  NOT_NEWEST_ANALYSIS,
+  QUESTION_ACTIVITY_ACTION,
+  QUESTION_INTERRUPTED_BY_RESTART,
+  QUESTION_RUNNING,
+} from "../src/questions.js";
 import { REVIEW_ACTIVITY_ACTION } from "../src/reviews.js";
-import type { AnalyzeResult, ExchangeView, RecordsView, ReviewResult } from "../src/views.js";
+import type { AnalyzeResult, AskResult, EndConversationResult, ExchangeView, LatestView, RecordsView, ReviewResult } from "../src/views.js";
 import { memoryDb, type MemoryDb } from "./memory-db.js";
 import {
   ARBITER,
@@ -201,7 +208,7 @@ describe("analysis", () => {
     return (await harness.ctx.agents.managed.get(ANALYST_AGENT_KEY, COMPANY)).agent!;
   }
 
-  function finish(event: Omit<AgentSessionEvent, "sessionId" | "seq" | "stream" | "payload">) {
+  function finish(event: Omit<AgentSessionEvent, "sessionId" | "companyId" | "seq" | "stream" | "payload">) {
     const row = db.analyses.find((candidate) => candidate.run_id === event.runId)!;
     harness.simulateSessionEvent(String(row.session_id), { seq: 0, stream: "system", payload: null, ...event });
   }
@@ -237,7 +244,7 @@ describe("analysis", () => {
     expect(prompt).toContain("Verdict on proposal 3: decided, Option A");
     expect(db.analyses).toEqual([expect.objectContaining({ id: result.analysisId, status: "running", run_id: result.runId, agent_id: agent.id, record_state: "decided", record_proposal: 3, record_option: "A", origin: "click", requested_by_user_id: "local-board" })]);
 
-    finish({ runId: result.runId, eventType: "done", message: `Here it is.\n${SYNOPSIS}` });
+    finish({ runId: result.runId, eventType: "done", message: `Here it is.\n${SYNOPSIS}`, adapterSessionId: "claude-session-1", workspaceCwd: "/srv/workspaces/analyst" });
     await settledAs(result.analysisId, "done");
 
     expect(post).toHaveBeenCalledTimes(1);
@@ -248,8 +255,8 @@ describe("analysis", () => {
     expect(body).not.toContain("agent://");
     expect(body).not.toContain("Here it is.");
     const commentId = (await post.mock.results[0].value).id;
-    expect(db.analyses[0]).toMatchObject({ comment_id: commentId, error: null });
-    await vi.waitFor(() => expect(close).toHaveBeenCalledWith(db.analyses[0].session_id, COMPANY));
+    expect(db.analyses[0]).toMatchObject({ comment_id: commentId, error: null, conversation_closed_at: null, adapter_session_id: "claude-session-1", workspace_cwd: "/srv/workspaces/analyst" });
+    expect(close).not.toHaveBeenCalled();
     expect(harness.activity).toEqual([
       expect.objectContaining({ message: ANALYSIS_ACTIVITY_ACTION, entityType: "issue", entityId: decisionId, metadata: expect.objectContaining({ analysisId: result.analysisId, commentId, analystAgentId: agent.id }) }),
     ]);
@@ -597,5 +604,277 @@ describe("automatic analysis", () => {
     expect(view.analysis?.lastFailure).toMatchObject({ origin: "automatic", status: "failed" });
     await updated();
     expect(db.analyses).toHaveLength(1);
+  });
+});
+
+describe("questions about an analysis", () => {
+  const SYNOPSIS = ["## 1. Problem encountered", "x", "## 2. Rejected proposals", "y", "## 3. Approved proposal: proposal 3, Option A", "z"].join("\n");
+  const decisionId = threeProposalIssue.id;
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-09T10:00:00.000Z") });
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true }, { companyId: COMPANY });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function endRun(sessionId: unknown, event: Partial<AgentSessionEvent>) {
+    harness.simulateSessionEvent(String(sessionId), { seq: 0, stream: "system", payload: null, runId: "run-x", eventType: "done", message: SYNOPSIS, ...event });
+  }
+
+  async function analyzed(session = "claude-a1"): Promise<{ analysisId: string; sessionId: string }> {
+    vi.setSystemTime(Date.now() + 60_000);
+    const result = await harness.performAction<AnalyzeResult>(ACTION_KEYS.analyze, { issueId: decisionId }, asUser);
+    const row = db.analyses.find((candidate) => candidate.id === result.analysisId)!;
+    endRun(row.session_id, { runId: result.runId, adapterSessionId: session, workspaceCwd: "/srv/workspaces/analyst" });
+    await vi.waitFor(() => expect(row.status).toBe("done"));
+    return { analysisId: result.analysisId, sessionId: String(row.session_id) };
+  }
+
+  async function ask(analysisId: string, question = "Why not Option B?") {
+    vi.setSystemTime(Date.now() + 60_000);
+    return harness.performAction<AskResult>(ACTION_KEYS.ask, { issueId: decisionId, analysisId, question }, asUser);
+  }
+
+  async function exchange() {
+    return harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
+  }
+
+  it("keeps a done analysis's conversation open, and a newer done analysis closes it unless it continued that conversation", async () => {
+    const close = vi.spyOn(harness.ctx.agents.sessions, "close");
+    const first = await analyzed();
+    expect(close).not.toHaveBeenCalled();
+    const failed = await harness.performAction<AnalyzeResult>(ACTION_KEYS.analyze, { issueId: decisionId }, asUser);
+    const failedRow = db.analyses.find((row) => row.id === failed.analysisId)!;
+    endRun(failedRow.session_id, { runId: failed.runId, eventType: "error", message: "Run failed" });
+    await vi.waitFor(() => expect(failedRow.status).toBe("failed"));
+    const retry = await harness.performAction<AnalyzeResult>(ACTION_KEYS.analyze, { issueId: decisionId }, asUser);
+    const retryRow = db.analyses.find((row) => row.id === retry.analysisId)!;
+    expect(retryRow.session_id).toBe(failedRow.session_id);
+    endRun(retryRow.session_id, { runId: retry.runId, adapterSessionId: "claude-a3" });
+    await vi.waitFor(() => expect(retryRow.status).toBe("done"));
+    await vi.waitFor(() => expect(close).toHaveBeenCalledWith(first.sessionId, COMPANY));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(db.analyses.find((row) => row.id === first.analysisId)?.conversation_closed_at).not.toBeNull();
+    expect(retryRow.conversation_closed_at).toBeNull();
+    expect(failedRow.conversation_closed_at).toBeNull();
+    const view = await exchange();
+    expect(view.conversation).toMatchObject({ analysisId: retry.analysisId, open: true, ask: { allowed: true } });
+  });
+
+  it("continues the analysis's own conversation, saves the answer with the question, posts nothing, logs it and streams it", async () => {
+    const { analysisId, sessionId } = await analyzed();
+    const create = vi.spyOn(harness.ctx.agents.sessions, "create");
+    const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
+    const post = vi.spyOn(harness.ctx.issues, "createComment");
+    const emit = vi.spyOn(harness.ctx.streams, "emit");
+    const result = await ask(analysisId);
+    expect(create).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(sessionId, COMPANY, expect.objectContaining({ reason: "Arbitration decision question" }));
+    const prompt = send.mock.calls[0][2].prompt;
+    expect(prompt).toContain("A board user asks about this Arbitration decision and your analysis of it.");
+    expect(prompt.endsWith("## Question\nWhy not Option B?")).toBe(true);
+    expect(db.questions).toEqual([expect.objectContaining({ id: result.questionId, analysis_id: analysisId, status: "running", run_id: result.runId, asked_by_user_id: "local-board" })]);
+    expect(emit).toHaveBeenLastCalledWith(analysisStreamChannel(COMPANY), expect.objectContaining({ analysisId, questionId: result.questionId, status: "running" }));
+    const running = await exchange();
+    expect(running.conversation).toMatchObject({ running: { id: result.questionId }, ask: { allowed: false, reason: QUESTION_RUNNING } });
+    expect(running.analysis?.availability).toMatchObject({ allowed: false, reason: QUESTION_RUNNING });
+
+    endRun(sessionId, { runId: result.runId, message: "Because [@Arbiter](agent://agent-arbiter) rejected it.", adapterSessionId: "claude-a1-later", workspaceCwd: "/srv/workspaces/analyst" });
+    await vi.waitFor(() => expect(db.questions[0].status).toBe("done"));
+    expect(db.questions[0]).toMatchObject({ answer: "Because Arbiter rejected it.", error: null });
+    expect(post).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(db.analyses.find((row) => row.id === analysisId)).toMatchObject({ adapter_session_id: "claude-a1-later", conversation_closed_at: null }));
+    await vi.waitFor(() => expect(emit).toHaveBeenLastCalledWith(analysisStreamChannel(COMPANY), expect.objectContaining({ questionId: result.questionId, status: "done" })));
+    expect(harness.activity.at(-1)).toMatchObject({
+      message: QUESTION_ACTIVITY_ACTION, entityType: "issue", entityId: decisionId,
+      metadata: { questionId: result.questionId, analysisId, runId: result.runId, askedByUserId: "local-board" },
+    });
+    expect(JSON.stringify(harness.activity.at(-1))).not.toContain("Why not Option B?");
+    const view = await exchange();
+    expect(view.conversation?.threads[analysisId]).toEqual([expect.objectContaining({ question: "Why not Option B?", answer: "Because Arbiter rejected it.", status: "done" })]);
+    expect(view.conversation?.terminalCommands[analysisId]).toBe("cd /srv/workspaces/analyst && claude --resume claude-a1-later --fork-session");
+  });
+
+  it("records an empty reply or a failed run as a failed question", async () => {
+    const { analysisId, sessionId } = await analyzed();
+    const empty = await ask(analysisId);
+    endRun(sessionId, { runId: empty.runId, message: null });
+    await vi.waitFor(() => expect(db.questions[0].status).toBe("failed"));
+    expect(db.questions[0].error).toContain("without a reply");
+    const failed = await ask(analysisId);
+    endRun(sessionId, { runId: failed.runId, eventType: "error", message: "Run timed_out" });
+    await vi.waitFor(() => expect(db.questions.find((row) => row.id === failed.questionId)?.status).toBe("failed"));
+    expect(db.questions.find((row) => row.id === failed.questionId)?.error).toBe("The analyst's run ended without an answer: Run timed_out.");
+    expect(harness.activity.filter((entry) => entry.message === QUESTION_ACTIVITY_ACTION)).toHaveLength(0);
+  });
+
+  it("refuses an agent, an empty or long question, an earlier analysis, a running question or analysis, analysis off and a paused analyst", async () => {
+    const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
+    const first = await analyzed();
+    const second = await analyzed("claude-a2");
+    send.mockClear();
+    const params = { issueId: decisionId, analysisId: second.analysisId, question: "Why?" };
+    await expect(harness.performAction(ACTION_KEYS.ask, params, { actor: { type: "agent", agentId: ARBITER }, companyId: COMPANY })).rejects.toThrow("Only a board user");
+    await expect(harness.performAction(ACTION_KEYS.ask, { ...params, question: " " }, asUser)).rejects.toThrow("Write a question first.");
+    await expect(harness.performAction(ACTION_KEYS.ask, { ...params, question: "x".repeat(4001) }, asUser)).rejects.toThrow("at most 4000 characters");
+    await expect(ask(first.analysisId)).rejects.toThrow(NOT_NEWEST_ANALYSIS);
+    const running = await ask(second.analysisId);
+    await expect(ask(second.analysisId)).rejects.toThrow(QUESTION_RUNNING);
+    await expect(harness.performAction(ACTION_KEYS.analyze, { issueId: decisionId }, asUser)).rejects.toThrow(QUESTION_RUNNING);
+    endRun(second.sessionId, { runId: running.runId, message: "Answer." });
+    await vi.waitFor(() => expect(db.questions[0].status).toBe("done"));
+    const analysing = await harness.performAction<AnalyzeResult>(ACTION_KEYS.analyze, { issueId: decisionId }, asUser);
+    await expect(ask(second.analysisId)).rejects.toThrow("An analysis of this decision is running.");
+    const row = db.analyses.find((candidate) => candidate.id === analysing.analysisId)!;
+    endRun(row.session_id, { runId: analysing.runId, eventType: "error", message: "Run failed" });
+    await vi.waitFor(() => expect(row.status).toBe("failed"));
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: false }, { companyId: COMPANY });
+    await expect(ask(second.analysisId)).rejects.toThrow("switched off");
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true }, { companyId: COMPANY });
+    const agent = (await harness.ctx.agents.managed.get(ANALYST_AGENT_KEY, COMPANY)).agent!;
+    harness.seed({ agents: [{ ...agent, status: "paused", pauseReason: "manual" }] });
+    await expect(ask(second.analysisId)).rejects.toThrow("Arbitration Analyst is paused (manual).");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(db.questions).toHaveLength(1);
+  });
+
+  it("ends the conversation on request: closes the session, logs it, keeps the thread read only and refuses another question", async () => {
+    const { analysisId, sessionId } = await analyzed();
+    const asked = await ask(analysisId);
+    await expect(harness.performAction(ACTION_KEYS.endConversation, { issueId: decisionId, analysisId }, asUser)).rejects.toThrow(QUESTION_RUNNING);
+    endRun(sessionId, { runId: asked.runId, message: "Answer." });
+    await vi.waitFor(() => expect(db.questions[0].status).toBe("done"));
+    const close = vi.spyOn(harness.ctx.agents.sessions, "close");
+    await expect(harness.performAction(ACTION_KEYS.endConversation, { issueId: decisionId, analysisId }, { actor: { type: "agent", agentId: ARBITER }, companyId: COMPANY })).rejects.toThrow("Only a board user");
+    const ended = await harness.performAction<EndConversationResult>(ACTION_KEYS.endConversation, { issueId: decisionId, analysisId }, asUser);
+    expect(close).toHaveBeenCalledWith(sessionId, COMPANY);
+    expect(ended).toEqual({ analysisId, conversationClosedAt: expect.any(String) });
+    expect(harness.activity.at(-1)).toMatchObject({ message: CONVERSATION_ENDED_ACTIVITY_ACTION, entityId: decisionId, metadata: { analysisId, endedByUserId: "local-board" } });
+    const view = await exchange();
+    expect(view.conversation).toMatchObject({ open: false, ask: { allowed: false, reason: CONVERSATION_ENDED }, end: { allowed: false } });
+    expect(view.conversation?.threads[analysisId]).toHaveLength(1);
+    expect(view.conversation?.terminalCommands[analysisId]).toBe("cd /srv/workspaces/analyst && claude --resume claude-a1 --fork-session");
+    await expect(ask(analysisId)).rejects.toThrow(CONVERSATION_ENDED);
+  });
+
+  it("marks the conversation ended when Paperclip no longer has the session", async () => {
+    const { analysisId, sessionId } = await analyzed();
+    await harness.ctx.agents.sessions.close(sessionId, COMPANY);
+    await expect(ask(analysisId)).rejects.toThrow(CONVERSATION_ENDED);
+    expect(db.questions[0]).toMatchObject({ status: "failed", error: CONVERSATION_ENDED });
+    expect(db.analyses.find((row) => row.id === analysisId)?.conversation_closed_at).not.toBeNull();
+  });
+
+  it("makes Automatic Analysis wait for a running question, then checks the decision again", async () => {
+    const { analysisId, sessionId } = await analyzed();
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true, automaticAnalysis: true }, { companyId: COMPANY });
+    const asked = await ask(analysisId);
+    harness.seed({ issues: [{ ...threeProposalIssue, kvLabels: { ...threeProposalIssue.kvLabels, "arbitration.state": "overruled" } }] });
+    await harness.emit("issue.updated", { changes: {} }, { companyId: COMPANY, entityId: decisionId, entityType: "issue" });
+    expect(db.analyses).toHaveLength(1);
+    endRun(sessionId, { runId: asked.runId, message: "Answer." });
+    await vi.waitFor(() => expect(db.analyses).toHaveLength(2));
+    expect(db.analyses[1]).toMatchObject({ status: "running", origin: "automatic", record_state: "overruled" });
+  });
+
+  it("marks every running question interrupted when the worker starts again", async () => {
+    const { analysisId } = await analyzed();
+    await ask(analysisId);
+    await plugin.definition.setup(harness.ctx);
+    expect(db.questions[0]).toMatchObject({ status: "interrupted", error: QUESTION_INTERRUPTED_BY_RESTART });
+  });
+});
+
+describe("analyses whose result wasn't saved", () => {
+  const SYNOPSIS = ["## 1. Problem encountered", "x", "## 2. Rejected proposals", "y", "## 3. Approved proposal: proposal 3, Option A", "z"].join("\n");
+  const decisionId = threeProposalIssue.id;
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-09T12:00:00.000Z") });
+    await plugin.definition.onConfigChanged?.({ analysisEnabled: true }, { companyId: COMPANY });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("records a posted analysis when its save failed, the first time the record page loads it, and leaves the others alone", async () => {
+    const result = await harness.performAction<AnalyzeResult>(ACTION_KEYS.analyze, { issueId: decisionId }, asUser);
+    const row = db.analyses[0];
+    db.failNext("SET status = $2", 1);
+    harness.simulateSessionEvent(String(row.session_id), { seq: 0, stream: "system", payload: null, runId: result.runId, eventType: "done", message: SYNOPSIS });
+    await vi.waitFor(() => expect(harness.logs.some((entry) => entry.message === "arbitration kept a result it couldn't save")).toBe(true));
+    await plugin.definition.setup(harness.ctx);
+    expect(row.status).toBe("interrupted");
+    const other = { ...row, id: "99999999-0000-4000-8000-000000000009", run_id: "99999999-0000-4000-8000-00000000run9", status: "failed", created_at: "2026-12-09T12:30:00.000Z" };
+    db.analyses.push(other);
+    const comments = await harness.ctx.issues.listComments(decisionId, COMPANY);
+    const posted = comments.find((comment) => comment.body.startsWith("**Decision analysis**"))!;
+    expect(posted.body.split("\n")[0].endsWith(`run ${result.runId.slice(0, 8)}.`)).toBe(true);
+
+    const view = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
+    expect(row).toMatchObject({ status: "done", comment_id: posted.id, error: null });
+    expect(other.status).toBe("failed");
+    expect(view.analysis).toMatchObject({ latest: { id: result.analysisId, commentId: posted.id }, lastFailure: { id: other.id } });
+    expect(harness.activity.filter((entry) => entry.message === ANALYSIS_ACTIVITY_ACTION)).toEqual([
+      expect.objectContaining({ metadata: expect.objectContaining({ analysisId: result.analysisId, commentId: posted.id, recordedFromPostedComment: true }) }),
+    ]);
+    await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
+    expect(harness.activity.filter((entry) => entry.message === ANALYSIS_ACTIVITY_ACTION)).toHaveLength(1);
+  });
+
+  it("keeps an answer whose save failed and saves it at the company's next page load", async () => {
+    const analysis = await harness.performAction<AnalyzeResult>(ACTION_KEYS.analyze, { issueId: decisionId }, asUser);
+    const row = db.analyses[0];
+    harness.simulateSessionEvent(String(row.session_id), { seq: 0, stream: "system", payload: null, runId: analysis.runId, eventType: "done", message: SYNOPSIS });
+    await vi.waitFor(() => expect(row.status).toBe("done"));
+    vi.setSystemTime(Date.now() + 60_000);
+    const asked = await harness.performAction<AskResult>(ACTION_KEYS.ask, { issueId: decisionId, analysisId: analysis.analysisId, question: "Why?" }, asUser);
+    db.failNext("analysis_questions SET status = $2", 1);
+    harness.simulateSessionEvent(String(row.session_id), { seq: 0, stream: "system", payload: null, runId: asked.runId, eventType: "done", message: "Because." });
+    await vi.waitFor(() => expect(harness.logs.some((entry) => entry.message === "arbitration kept a result it couldn't save")).toBe(true));
+    expect(db.questions[0].status).toBe("running");
+    await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: "company-other" });
+    expect(db.questions[0].status).toBe("running");
+    const view = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
+    expect(db.questions[0]).toMatchObject({ status: "done", answer: "Because." });
+    expect(view.conversation?.threads[analysis.analysisId]).toEqual([expect.objectContaining({ status: "done", answer: "Because." })]);
+    expect(harness.activity.at(-1)).toMatchObject({ message: QUESTION_ACTIVITY_ACTION });
+  });
+});
+
+describe("latest", () => {
+  async function latest(params: Record<string, unknown> = {}) {
+    return harness.getData<LatestView>(DATA_KEYS.latest, { companyId: COMPANY, ...params });
+  }
+
+  it("returns the newest record of any kind with its page's view and the number of matches", async () => {
+    const view = await latest();
+    expect(view).toMatchObject({ matches: 6, record: { id: threeProposalIssue.id, kind: "decision", review: { state: "unreviewed" } } });
+    expect(view.exchange?.record.id).toBe(threeProposalIssue.id);
+    expect(view.exchange?.entries.length).toBeGreaterThan(1);
+    expect(view.exchange).toHaveProperty("analysis");
+    expect(view.exchange).toHaveProperty("conversation");
+  });
+
+  it("applies the state, kind, review and project filters alone and combined", async () => {
+    expect((await latest({ state: "ruled" })).record?.id).toBe("a1");
+    expect((await latest({ state: "decided" })).matches).toBe(2);
+    expect((await latest({ kind: "agreement" })).record?.id).toBe("i1:bbbbbbbb");
+    expect((await latest({ project: "none" })).record?.id).toBe("a1");
+    expect((await latest({ project: PROJECT })).record?.id).toBe(threeProposalIssue.id);
+    await harness.performAction(ACTION_KEYS.review, { issueId: threeProposalIssue.id, verdict: "approved" }, asUser);
+    expect((await latest({ review: "approved" })).record?.id).toBe(threeProposalIssue.id);
+    expect((await latest({ state: "decided", review: "pending" })).record?.id).toBe("d1");
+    expect((await latest({ kind: "decision", project: OTHER_PROJECT }))).toEqual({ matches: 0, record: null, exchange: null });
+  });
+
+  it("refuses an unknown value with the accepted ones", async () => {
+    await expect(latest({ state: "maybe" })).rejects.toThrow("state must be one of: proposed, decided, rejected, reserved, exhausted, developer, answered, overruled, pending, ruled");
+    await expect(latest({ kind: "ticket" })).rejects.toThrow("kind must be one of: all, decision, audit, agreement");
+    await expect(latest({ review: "maybe" })).rejects.toThrow("review must be one of: all, pending, approved, flagged");
   });
 });

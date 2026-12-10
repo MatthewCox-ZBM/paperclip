@@ -20,7 +20,9 @@ import {
   confirmationRefusal,
   needsConfirmation,
   nextThreadReader,
+  postedAnalysisComment,
   sqlAnalysisStore,
+  supersededConversations,
   stripAgentMentions,
   waitForAnalystSetup,
   withScopeRetry,
@@ -74,6 +76,9 @@ function analysis(overrides: Partial<DecisionAnalysis>): DecisionAnalysis {
     requestedByUserId: "local-board",
     createdAt: "2026-12-09T06:00:00.000Z",
     finishedAt: "2026-12-09T06:10:00.000Z",
+    conversationClosedAt: null,
+    adapterSessionId: null,
+    workspaceCwd: null,
     ...overrides,
   };
 }
@@ -410,5 +415,72 @@ describe("the origin of a stored analysis", () => {
     const migration = readFileSync(new URL("../migrations/003_analysis_origin.sql", import.meta.url), "utf8");
     expect(migration).toContain("ADD COLUMN origin text NOT NULL DEFAULT 'click' CHECK (origin IN ('click', 'automatic'))");
     expect(migration).toContain("ALTER COLUMN requested_by_user_id DROP NOT NULL");
+  });
+});
+
+describe("conversations and posted analyses in the store", () => {
+  it("records a posted analysis once, keeps the Claude session and folder, and closes every analysis on a session", async () => {
+    const db = memoryDb("plugin_arbitration_test");
+    const store = sqlAnalysisStore(db);
+    const running = analysis({ id: "an-1", status: "running", commentId: null, finishedAt: null });
+    expect(await store.startRunning(running)).toBe(true);
+    await store.attachRun("an-1", "session-1", "run-1");
+    await store.interruptRunning({ error: "restart", finishedAt: "2026-12-09T06:30:00.000Z", companyId: null, startedBefore: null });
+    expect(await store.markPosted("an-1", "comment-1", "2026-12-09T06:12:00.000Z")).toBe(true);
+    expect(await store.markPosted("an-1", "comment-2", "2026-12-09T06:13:00.000Z")).toBe(false);
+    await store.updateConversation("an-1", "claude-session-1", "/srv/workspaces/analyst");
+    await store.updateConversation("an-1", null, null);
+    expect((await store.listForIssue("company-1", THREE_PROPOSAL_ID))[0]).toMatchObject({
+      status: "done", commentId: "comment-1", error: null, finishedAt: "2026-12-09T06:12:00.000Z",
+      adapterSessionId: "claude-session-1", workspaceCwd: "/srv/workspaces/analyst", conversationClosedAt: null,
+    });
+    expect(await store.closeConversation("company-2", "session-1", "2026-12-09T07:00:00.000Z")).toBe(0);
+    expect(await store.closeConversation("company-1", "session-1", "2026-12-09T07:00:00.000Z")).toBe(1);
+    expect(await store.closeConversation("company-1", "session-1", "2026-12-09T07:05:00.000Z")).toBe(0);
+    expect((await store.listForIssue("company-1", THREE_PROPOSAL_ID))[0].conversationClosedAt).toBe("2026-12-09T07:00:00.000Z");
+  });
+
+  it("stores the session id and folder a done analysis's run left", async () => {
+    const store = sqlAnalysisStore(memoryDb("plugin_arbitration_test"));
+    await store.startRunning(analysis({ id: "an-1", status: "running", commentId: null, finishedAt: null }));
+    await store.finish("an-1", { status: "done", runId: "run-1", commentId: "comment-1", finishedAt: "2026-12-09T06:10:00.000Z", adapterSessionId: "claude-1", workspaceCwd: "/srv/w" });
+    expect((await store.listForIssue("company-1", THREE_PROPOSAL_ID))[0]).toMatchObject({ adapterSessionId: "claude-1", workspaceCwd: "/srv/w" });
+  });
+});
+
+describe("postedAnalysisComment", () => {
+  const header = (runId: string) => `**Decision analysis** of proposal 3 of 3 (decided, Option A), requested by a board user. Arbitration Analyst, run ${runId.slice(0, 8)}.`;
+  const posted = (id: string, runId: string, overrides: Record<string, unknown> = {}) =>
+    comment({ id, issueId: THREE_PROPOSAL_ID, authorAgentId: "agent-analyst", body: `${header(runId)}\n\n## 1. Problem encountered`, ...overrides });
+  const unsaved = analysis({ status: "interrupted", runId: "aaaaaaaa-1111-4111-8111-111111111111", commentId: null });
+
+  it("finds the comment the analyst's run posted, by its author and the run named in its first line", () => {
+    const match = posted("c-1", "aaaaaaaa-1111-4111-8111-111111111111");
+    expect(postedAnalysisComment(unsaved, [posted("c-0", "bbbbbbbb-2222-4222-8222-222222222222"), match], new Set())).toBe(match);
+    expect(postedAnalysisComment({ ...unsaved, status: "running" }, [match], new Set())).toBe(match);
+    expect(postedAnalysisComment({ ...unsaved, status: "failed" }, [match], new Set())).toBe(match);
+  });
+
+  it("leaves alone a done analysis, one with no run, another author's comment, a deleted or claimed comment, and the run named elsewhere", () => {
+    const match = posted("c-1", "aaaaaaaa-1111-4111-8111-111111111111");
+    expect(postedAnalysisComment({ ...unsaved, status: "done" }, [match], new Set())).toBeNull();
+    expect(postedAnalysisComment({ ...unsaved, runId: null }, [match], new Set())).toBeNull();
+    expect(postedAnalysisComment(unsaved, [posted("c-2", "aaaaaaaa-1111-4111-8111-111111111111", { authorAgentId: ARBITER })], new Set())).toBeNull();
+    expect(postedAnalysisComment(unsaved, [posted("c-3", "aaaaaaaa-1111-4111-8111-111111111111", { deletedAt: new Date() })], new Set())).toBeNull();
+    expect(postedAnalysisComment(unsaved, [match], new Set(["c-1"]))).toBeNull();
+    const quoted = comment({ id: "c-4", issueId: THREE_PROPOSAL_ID, authorAgentId: "agent-analyst", body: `See\n${header("aaaaaaaa-1111-4111-8111-111111111111")}` });
+    expect(postedAnalysisComment(unsaved, [quoted], new Set())).toBeNull();
+  });
+});
+
+describe("supersededConversations", () => {
+  it("names every open done conversation but the newest done analysis's, unless it shares that analysis's session", () => {
+    const newest = analysis({ id: "an-3", sessionId: "s-3", createdAt: "2026-12-09T08:00:00.000Z" });
+    const shared = analysis({ id: "an-2b", sessionId: "s-3", createdAt: "2026-12-09T07:30:00.000Z" });
+    const older = analysis({ id: "an-2", sessionId: "s-2", createdAt: "2026-12-09T07:00:00.000Z" });
+    const closed = analysis({ id: "an-1", sessionId: "s-1", conversationClosedAt: "2026-12-09T06:30:00.000Z" });
+    const failed = analysis({ id: "an-f", status: "failed", sessionId: "s-f", createdAt: "2026-12-09T09:00:00.000Z" });
+    expect(supersededConversations([failed, newest, shared, older, closed]).map((entry) => entry.id)).toEqual(["an-2"]);
+    expect(supersededConversations([failed])).toEqual([]);
   });
 });

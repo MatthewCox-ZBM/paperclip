@@ -1,4 +1,4 @@
-import type { Agent, PluginDatabaseClient } from "@paperclipai/plugin-sdk";
+import type { Agent, IssueComment, PluginDatabaseClient } from "@paperclipai/plugin-sdk";
 import { oneOf, type DecisionState } from "./contract.js";
 import { iso, snapshotMatches, type ExchangeEntry, type RecordRow, type RecordSnapshot } from "./records.js";
 
@@ -39,6 +39,8 @@ export const ANALYST_SETUP_STATES: readonly string[] = ["preparing", "verifying"
 export const ANALYST_SETUP_WAIT_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 4000];
 export const INTERRUPTED_BY_RESTART = "The plugin's worker restarted while the analysis ran, so the analyst's reply can't reach the plugin. Analyze again.";
 export const INTERRUPTED_BY_TIMEOUT = "No reply reached the plugin within Paperclip's 30-minute listening window. Analyze again.";
+export const CONVERSATION_ENDED = "This conversation has ended. Analyze again to start a new one.";
+export const ANALYSIS_COMMENT_HEADING = "**Decision analysis**";
 
 export interface DecisionAnalysis extends RecordSnapshot {
   id: string;
@@ -54,6 +56,12 @@ export interface DecisionAnalysis extends RecordSnapshot {
   requestedByUserId: string | null;
   createdAt: string | null;
   finishedAt: string | null;
+  /** When the plugin closed the analysis's agent session; null while a question can continue it. */
+  conversationClosedAt: string | null;
+  /** The adapter's own session id the analysis's last run left (for Claude, the conversation id). */
+  adapterSessionId: string | null;
+  /** The folder Paperclip ran the analysis's last run in. */
+  workspaceCwd: string | null;
 }
 
 export type AnalysisBadge = "current" | "superseded";
@@ -90,6 +98,8 @@ export interface AnalysisFinish {
   commentId?: string | null;
   error?: string | null;
   finishedAt: string;
+  adapterSessionId?: string | null;
+  workspaceCwd?: string | null;
 }
 
 export interface AnalysisInterrupt {
@@ -105,6 +115,12 @@ export interface AnalysisStore {
   attachRun(id: string, sessionId: string, runId: string): Promise<void>;
   finish(id: string, finish: AnalysisFinish): Promise<boolean>;
   interruptRunning(input: AnalysisInterrupt): Promise<number>;
+  /** Records an analysis that isn't done as done with the comment its run posted; false when it was done already. */
+  markPosted(id: string, commentId: string, finishedAt: string): Promise<boolean>;
+  /** Marks every analysis of the company on this agent session as having its conversation closed. */
+  closeConversation(companyId: string, sessionId: string, closedAt: string): Promise<number>;
+  /** Replaces the adapter's session id and folder after a run in the analysis's conversation; null keeps the stored value. */
+  updateConversation(id: string, adapterSessionId: string | null, workspaceCwd: string | null): Promise<void>;
 }
 
 export function nextThreadReader(state: string | null): NextThreadReader | null {
@@ -279,6 +295,33 @@ export function originText(origin: AnalysisOrigin): string {
   return origin === "automatic" ? "started automatically when the decision reached this state" : "requested by a board user";
 }
 
+/** The comment's first line, which `analysisCommentBody` writes, names the run that wrote it. */
+export function postedAnalysisComment(
+  analysis: Pick<DecisionAnalysis, "status" | "agentId" | "runId">,
+  comments: readonly IssueComment[],
+  claimedCommentIds: ReadonlySet<string>,
+): IssueComment | null {
+  if (analysis.status === "done" || !analysis.runId) return null;
+  const runTag = `, run ${analysis.runId.slice(0, 8)}.`;
+  return comments.find((comment) => {
+    if (comment.deletedAt || comment.authorAgentId !== analysis.agentId || claimedCommentIds.has(comment.id)) return false;
+    const firstLine = comment.body.split("\n", 1)[0].trimEnd();
+    return firstLine.startsWith(`${ANALYSIS_COMMENT_HEADING} `) && firstLine.endsWith(runTag);
+  }) ?? null;
+}
+
+/**
+ * The done analyses whose conversations stay open needlessly: every one but
+ * the newest done analysis, unless it shares that analysis's agent session.
+ */
+export function supersededConversations(newestFirst: readonly DecisionAnalysis[]): DecisionAnalysis[] {
+  const done = newestFirst.filter((analysis) => analysis.status === "done");
+  const current = done[0];
+  if (!current) return [];
+  return done.slice(1).filter((analysis) =>
+    analysis.sessionId !== null && analysis.conversationClosedAt === null && analysis.sessionId !== current.sessionId);
+}
+
 export function analysisCommentBody(input: {
   snapshot: RecordSnapshot;
   origin: AnalysisOrigin;
@@ -288,7 +331,7 @@ export function analysisCommentBody(input: {
 }): string {
   const proposal = input.snapshot.recordProposal;
   const subject = proposal === null ? "the decision" : `proposal ${proposal} of ${proposal}`;
-  const header = `**Decision analysis** of ${subject} (${snapshotText(input.snapshot)}), ${originText(input.origin)}. ${input.agentName}, run ${input.runId.slice(0, 8)}.`;
+  const header = `${ANALYSIS_COMMENT_HEADING} of ${subject} (${snapshotText(input.snapshot)}), ${originText(input.origin)}. ${input.agentName}, run ${input.runId.slice(0, 8)}.`;
   return `${header}\n\n${stripAgentMentions(input.synopsis)}`;
 }
 
@@ -434,9 +477,12 @@ interface AnalysisDbRow {
   requested_by_user_id: string | null;
   created_at: string | Date | null;
   finished_at: string | Date | null;
+  conversation_closed_at: string | Date | null;
+  adapter_session_id: string | null;
+  workspace_cwd: string | null;
 }
 
-const ANALYSIS_COLUMNS = "id, company_id, issue_id, record_state, record_proposal, record_option, status, agent_id, session_id, run_id, comment_id, error, origin, requested_by_user_id, created_at, finished_at";
+const ANALYSIS_COLUMNS = "id, company_id, issue_id, record_state, record_proposal, record_option, status, agent_id, session_id, run_id, comment_id, error, origin, requested_by_user_id, created_at, finished_at, conversation_closed_at, adapter_session_id, workspace_cwd";
 
 function fromDbRow(row: AnalysisDbRow): DecisionAnalysis {
   return {
@@ -456,6 +502,9 @@ function fromDbRow(row: AnalysisDbRow): DecisionAnalysis {
     requestedByUserId: row.requested_by_user_id,
     createdAt: iso(row.created_at),
     finishedAt: iso(row.finished_at),
+    conversationClosedAt: iso(row.conversation_closed_at),
+    adapterSessionId: row.adapter_session_id,
+    workspaceCwd: row.workspace_cwd,
   };
 }
 
@@ -471,7 +520,7 @@ export function sqlAnalysisStore(db: PluginDatabaseClient): AnalysisStore {
     },
     async startRunning(analysis) {
       const result = await db.execute(
-        `INSERT INTO ${table} (${ANALYSIS_COLUMNS}) SELECT $1::uuid, $2::uuid, $3::uuid, $4::text, $5::integer, $6::text, 'running', $7::uuid, NULL, NULL, NULL, NULL, $8::text, $9::text, $10::timestamptz, NULL WHERE NOT EXISTS (SELECT 1 FROM ${table} WHERE issue_id = $3::uuid AND status = 'running')`,
+        `INSERT INTO ${table} (${ANALYSIS_COLUMNS}) SELECT $1::uuid, $2::uuid, $3::uuid, $4::text, $5::integer, $6::text, 'running', $7::uuid, NULL, NULL, NULL, NULL, $8::text, $9::text, $10::timestamptz, NULL, NULL, NULL, NULL WHERE NOT EXISTS (SELECT 1 FROM ${table} WHERE issue_id = $3::uuid AND status = 'running')`,
         [
           analysis.id,
           analysis.companyId,
@@ -492,8 +541,17 @@ export function sqlAnalysisStore(db: PluginDatabaseClient): AnalysisStore {
     },
     async finish(id, finish) {
       const result = await db.execute(
-        `UPDATE ${table} SET status = $2, run_id = COALESCE($3::uuid, run_id), comment_id = $4::uuid, error = $5, finished_at = $6::timestamptz WHERE id = $1 AND status = 'running'`,
-        [id, finish.status, finish.runId ?? null, finish.commentId ?? null, finish.error ?? null, finish.finishedAt],
+        `UPDATE ${table} SET status = $2, run_id = COALESCE($3::uuid, run_id), comment_id = $4::uuid, error = $5, finished_at = $6::timestamptz, adapter_session_id = COALESCE($7::text, adapter_session_id), workspace_cwd = COALESCE($8::text, workspace_cwd) WHERE id = $1 AND status = 'running'`,
+        [
+          id,
+          finish.status,
+          finish.runId ?? null,
+          finish.commentId ?? null,
+          finish.error ?? null,
+          finish.finishedAt,
+          finish.adapterSessionId ?? null,
+          finish.workspaceCwd ?? null,
+        ],
       );
       return result.rowCount === 1;
     },
@@ -503,6 +561,26 @@ export function sqlAnalysisStore(db: PluginDatabaseClient): AnalysisStore {
         [input.error, input.finishedAt, input.companyId, input.startedBefore],
       );
       return result.rowCount;
+    },
+    async markPosted(id, commentId, finishedAt) {
+      const result = await db.execute(
+        `UPDATE ${table} SET status = 'done', comment_id = $2::uuid, error = NULL, finished_at = $3::timestamptz WHERE id = $1 AND status <> 'done'`,
+        [id, commentId, finishedAt],
+      );
+      return result.rowCount === 1;
+    },
+    async closeConversation(companyId, sessionId, closedAt) {
+      const result = await db.execute(
+        `UPDATE ${table} SET conversation_closed_at = $3::timestamptz WHERE company_id = $1 AND session_id = $2::uuid AND conversation_closed_at IS NULL`,
+        [companyId, sessionId, closedAt],
+      );
+      return result.rowCount;
+    },
+    async updateConversation(id, adapterSessionId, workspaceCwd) {
+      await db.execute(
+        `UPDATE ${table} SET adapter_session_id = COALESCE($2::text, adapter_session_id), workspace_cwd = COALESCE($3::text, workspace_cwd) WHERE id = $1`,
+        [id, adapterSessionId, workspaceCwd],
+      );
     },
   };
 }

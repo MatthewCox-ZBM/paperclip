@@ -139,7 +139,9 @@ an overrule), so it can be run again.
 3. When the run ends, the plugin checks the reply has the three headings, removes any agent mention links, and posts
    it with the analyst as the author. A comment a plugin posts as its own agent wakes no agent: not the issue's
    assignee, not a mentioned agent. The analyst's run itself has no issue, so it locks and comments on nothing.
-4. The plugin logs `arbitration.decision_analyzed` to the company's activity log and closes the session.
+4. The plugin logs `arbitration.decision_analyzed` to the company's activity log and keeps the session open, so a
+   board user can ask the analyst about the analysis (see **Questions about an analysis**). When a newer analysis of
+   the decision is done, the plugin closes the previous one's session, unless the newer one continued it.
 
 One analysis runs per decision at a time. An analysis can be run again at any time; after a failure, **Analyze**
 sends to the failed analysis's session, so it joins a retry Paperclip started for that run, if one is still pending
@@ -182,6 +184,51 @@ With **Automatic Analysis** on (off by default), the plugin analyzes a decision,
 - No backfill: a decision already in a listed state when the setting is switched on is analyzed only when its state
   changes again.
 
+### Questions about an analysis
+
+Under the **Analysis** panel's synopsis, an **Ask** box continues the analyst's own conversation for that analysis, so
+the analyst already has the decision's history and its analysis loaded. The answer shows in a thread under the
+synopsis, with the question and its run. Nothing is posted on the decision's issue, so no agent wakes.
+
+- Only a board user can ask. One question runs per decision at a time; while one runs, **Analyze** and Automatic
+  Analysis wait, and when it ends the plugin checks the decision for Automatic Analysis again.
+- **Ask** is off, with the reason beside it, when the conversation has ended, an analysis or another question of the
+  decision is running, analysis is switched off in the settings, the analyst is paused, still being set up or on a
+  runner it can't use (as for **Analyze**), or the question is empty or over 4,000 characters. Questions go only to
+  the decision's newest done analysis.
+- The plugin sends one message: the decision's state, latest proposal and chosen option now, the ids of the comments
+  added since the analysis (read them first), the answering rules (`ANSWERING_RULES` in `src/questions.ts`, also in the
+  analyst's instructions under "Questions") and the question. The analyst answers from the decision's issue and
+  comments, its analysis, and the Paperclip issues and documents they link to, through Paperclip's API; it cites the
+  comment or proposal behind each fact, names its assumptions, says when the record doesn't answer, and changes
+  nothing.
+- The answer is saved with the question, with agent mention links turned into plain names. A run that ends with no
+  reply text is recorded as a failed question, with the reason. When Paperclip no longer has the session, the plugin
+  marks the conversation ended: "This conversation has ended. Analyze again to start a new one."
+- Each answered question logs `arbitration.decision_question_answered` (the question, analysis and run ids, not the
+  text). The page updates through the `analyses.<company id>` stream; a question's events carry its `questionId`.
+- **End conversation** closes the session at once (`arbitration.analysis_conversation_ended`). The thread stays on the
+  page, read only. Closing never deletes Claude's own conversation file, so the terminal command still works.
+
+**Continue in your terminal.** The event that ends each of the analyst's runs carries the Claude session id the run
+left and the folder it ran in; the plugin keeps both on the analysis and replaces them after each answered question.
+Under the thread (and under each earlier analysis's comment) the page shows
+`cd <folder> && claude --resume <session id> --fork-session` with a **Copy** button. It opens a copy of the
+conversation in the Claude CLI, with your own login, model and permissions; what you ask there doesn't appear on the
+page. The command is left out until both values are known (an analysis made before 0.5.0 has none until its first
+answered question), when the analyst isn't on `claude_local`, and when its adapter config names its own `cwd`.
+
+### Analyses whose reply wasn't saved
+
+- When a record page loads a decision, the plugin looks at each analysis that isn't done and has a run. When the
+  issue's comments hold that analysis's comment (written by the analyst, its first line ending `run <first 8
+  characters of the run id>.`), the plugin records the analysis as done with that comment and logs
+  `arbitration.decision_analyzed` with `recordedFromPostedComment: true`. This covers a save that failed and a worker
+  restart between posting the comment and saving the record.
+- When saving an analysis's or an answer's result fails after the retries, the worker keeps the result in memory and
+  saves it at the start of that company's next page load or action. A worker restart before then marks the run
+  interrupted, as for any running analysis or question.
+
 ### Limits
 
 | Limit | Value | What the plugin does |
@@ -189,7 +236,8 @@ With **Automatic Analysis** on (off by default), the plugin analyzes a decision,
 | Message Paperclip passes to an agent | 12,000 characters (`MAX_AGENT_SESSION_MESSAGE_CHARS`, server `heartbeat/run-preparation.ts`) | Sends an index, not the text; refuses a decision whose index is longer. |
 | A decision's description and comments | 300,000 characters | Refuses a longer decision, so one click can't start an unbounded run. |
 | How long Paperclip delivers the run's events | 30 minutes from the send (`SESSION_EVENT_SUBSCRIPTION_TIMEOUT_MS`, server `plugin-host-services.ts`) | The analyst's run stops at 25 minutes. An analysis still running after 32 minutes shows as interrupted and can be run again. |
-| A worker restart | The run's reply can't reach the new worker | At start the worker marks every running analysis interrupted. |
+| A worker restart | The run's reply can't reach the new worker | At start the worker marks every running analysis and question interrupted. |
+| A question | 4,000 characters; its message, with the comment ids added since the analysis, 12,000 | Refuses a longer question, or a message over the limit (analyze again). A question still running after 32 minutes shows as interrupted. |
 | No reply, or a reply without the three headings | Paperclip sends no reply text when the run's last message opens with a narration phrase | Marks the analysis failed and posts nothing. |
 | A call outside a click | The run's reply arrives outside any click, so posting is allowed only for a company with saved plugin settings | The page and the action refuse until the settings are saved once. |
 | A new agent's setup | Paperclip creates an agent paused, in lifecycle state `preparing` or `verifying`, then readies it | The click waits up to eight seconds; after that the page and the action say the analyst is still being set up. |
@@ -197,7 +245,10 @@ With **Automatic Analysis** on (off by default), the plugin analyzes a decision,
 
 The analysis is kept in the plugin's table `decision_analyses` (the record as analysed, status `running`, `done`,
 `failed` or `interrupted`, the agent, session, run and comment, the error, its origin `click` or `automatic`, the
-board user who asked, if any, and when). It goes when its issue is deleted.
+board user who asked, if any, when, when its conversation was closed, and the Claude session id and folder of its last
+run). Each question is a row of `analysis_questions` (the analysis, the question, the board user who asked, status
+`running`, `done`, `failed` or `interrupted`, the answer, run and error, and when). Both go when their issue is
+deleted.
 
 ### Settings
 
@@ -225,14 +276,31 @@ The plugin reads issues and writes one kind of thing to them: the analysis comme
 - `issue.comments.create`: the analysis comment, posted as the analyst;
 - `agents.managed`: the Arbitration Analyst, created per company on first use;
 - `events.subscribe`: `issue.updated`, for Automatic Analysis;
-- `agent.sessions.create`, `agent.sessions.send`, `agent.sessions.close`: the analyst's session and its run;
+- `agent.sessions.create`, `agent.sessions.send`, `agent.sessions.close`: the analyst's session, its runs (an
+  analysis and each question) and **End conversation**;
 - `database.namespace.migrate`, `database.namespace.read`, `database.namespace.write`: the reviews and analyses
   tables (`migrations/`), which may read the core `issues` table for their foreign keys;
-- `activity.log.write`: one activity entry per review and per analysis;
+- `activity.log.write`: one activity entry per review, per analysis, per answered question and per ended conversation;
 - `ui.page.register`, `ui.sidebar.register`: the page and its sidebar link.
 
 Each page load lists the company's issues (500 per call) and reads the comments of agreement holders, so the page
 always shows the current labels. Use **Refresh** to load them again.
+
+## Command line
+
+The `paperclipai` CLI has an `arbitration` command group (`cli/src/commands/client/arbitration.ts`) that calls this
+plugin through the same routes as the page. Each command takes `-C <company id>` or the CLI profile's company, and
+`--json` for the full result. A decision is named by its identifier (`HLA-1535`) or its issue id.
+
+| Command | What it does |
+| --- | --- |
+| `paperclipai arbitration latest` | Prints the newest record of any kind, in the page's order, with its review and analysis status and its page's address. |
+| `paperclipai arbitration latest --state <state>` | The newest record in that state (`proposed` … `overruled` for decisions, `pending` or `ruled` for audits). `--kind`, `--review` and `--project` apply the page's filters too. No match exits 1; an unknown value exits 2. |
+| `paperclipai arbitration resolve <decision> --approve\|--flag [--response "<text>"]` | Records your review, as **Your review** does (`review` action). `--comment <prefix>` names one agreement. |
+| `paperclipai arbitration analyze <decision> [--wait] [--confirm-open]` | Starts an analysis, as **Analyze** does (`analyze` action). `--wait` listens to the `analyses.<company id>` stream and prints the analysis when it is posted: exit 0 done, 1 failed, 3 stopped waiting after 32 minutes. |
+
+`latest` reads the `latest` data key, which takes `kind`, `review`, `state` and `project` and returns the newest match,
+the number of matches and the record page's view.
 
 ## Build and install
 
@@ -251,7 +319,13 @@ plugin's settings once for the company (see **Settings**). Upgrading from 0.3.x 
 migration `003_analysis_origin.sql`; an existing analyst keeps its runner, engine and command, because Paperclip
 applies a managed agent's declaration only when it creates or resets the agent. 0.4.1 changes only the record page's
 order and adds no capability. 0.4.2 changes only the record page's look and order (the **Analyze** button takes the
-primary colour, and **Your review** moves above the **Analysis** panel) and adds no capability.
+primary colour, and **Your review** moves above the **Analysis** panel) and adds no capability. 0.5.0 adds no capability:
+it adds migration `004_analysis_conversations.sql` (marks the conversations of analyses already done as closed, since
+earlier versions closed them), the Ask box, **End conversation**, the terminal command, the repair of analyses whose
+reply wasn't saved and the `latest` data key. It needs a server whose agent session events carry their company and,
+on the run's last event, the session id and folder (`AgentSessionEvent` in the plugin SDK). An existing analyst keeps
+its instructions file until a board user resets the agent; each question message carries the answering rules either
+way.
 
 ## Test
 
