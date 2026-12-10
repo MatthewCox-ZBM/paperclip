@@ -3239,7 +3239,7 @@ export function resolveTaskSessionConfigFreshness(input: {
   taskSessionParams: Record<string, unknown> | null | undefined;
   configMetadata: EffectiveRunSessionConfigMetadata | null;
   compatibleConfigMetadata?: readonly EffectiveRunSessionConfigMetadata[];
-  wakeResetReason?: string | null;
+  runResetReason?: string | null;
   preserveLegacySessionWithoutConfigMetadata?: boolean;
 }): TaskSessionConfigFreshnessDecision {
   if (!input.hasTaskSession) {
@@ -3299,7 +3299,7 @@ export function resolveTaskSessionConfigFreshness(input: {
     }
   }
 
-  if (input.wakeResetReason) reasons.push(input.wakeResetReason);
+  if (input.runResetReason) reasons.push(input.runResetReason);
 
   return {
     reset: reasons.length > 0,

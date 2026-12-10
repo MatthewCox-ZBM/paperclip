@@ -92,7 +92,7 @@ export function claudeRunKeepsAgentHome(routing: unknown): boolean {
   return Boolean(routing) && typeof routing === "object" && !aiRoutingStoresCredential(routing as Pick<AiProviderRouting, "auth">);
 }
 
-/** Only the server-created credential home is volatile; retain all other config. */
+/** Only the server-created credential home, the managed credential and a Foundry run's tools token are volatile; retain all other config. */
 export function managedAiSessionFingerprintConfig(
   config: Record<string, unknown>,
   managedHome: string | undefined,
@@ -117,6 +117,8 @@ export function managedAiSessionFingerprintConfig(
       if (env[key]) env[key] = "<managed-ai-credential>";
     }
   }
+  // A Foundry run's tools token names its run, so it differs on every run; the route and the resource stay the same.
+  if (env[FOUNDRY_TOOLS_ENV.token]) env[FOUNDRY_TOOLS_ENV.token] = "<foundry-tools-token>";
   return {
     ...config,
     env,

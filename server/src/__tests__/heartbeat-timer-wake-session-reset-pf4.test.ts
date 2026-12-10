@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   describeSessionResetReason,
+  describeSessionResetReasonForRun,
+  shouldResetTaskSessionForRun,
   shouldResetTaskSessionForWake,
 } from "../services/heartbeat.ts";
 
@@ -136,5 +138,36 @@ describe("PF-4 describeSessionResetReason", () => {
       const reason = describeSessionResetReason(ctx);
       expect(Boolean(reason)).toBe(shouldReset);
     }
+  });
+});
+
+describe("freshSessionEachRun resets the task session on every run", () => {
+  const fresh = { runtimeConfig: { heartbeat: { freshSessionEachRun: true } } };
+  const resuming = { runtimeConfig: { heartbeat: { freshSessionEachRun: false } } };
+  const unset = { runtimeConfig: {} };
+
+  it("resets a wake that would otherwise resume the issue's task session", () => {
+    const comment = { wakeReason: "issue_commented", issueId: "issue-1" };
+    expect(shouldResetTaskSessionForWake(comment)).toBe(false);
+    expect(shouldResetTaskSessionForRun(fresh, comment)).toBe(true);
+    expect(describeSessionResetReasonForRun(fresh, comment)).toBe(
+      "the agent starts a fresh session on every run (runtimeConfig.heartbeat.freshSessionEachRun)",
+    );
+  });
+
+  it("leaves resumption to the wake when the setting is off, unset or not a boolean", () => {
+    const comment = { wakeReason: "issue_commented", issueId: "issue-1" };
+    for (const agent of [resuming, unset, { runtimeConfig: { heartbeat: { freshSessionEachRun: "yes" } } }]) {
+      expect(shouldResetTaskSessionForRun(agent, comment)).toBe(false);
+      expect(describeSessionResetReasonForRun(agent, comment)).toBeNull();
+    }
+    expect(shouldResetTaskSessionForRun(unset, { wakeReason: "issue_assigned" })).toBe(true);
+    expect(describeSessionResetReasonForRun(unset, { wakeReason: "issue_assigned" })).toBe("wake reason is issue_assigned");
+  });
+
+  it("names both reasons when the wake also resets", () => {
+    expect(describeSessionResetReasonForRun(fresh, { wakeReason: "issue_assigned" })).toBe(
+      "the agent starts a fresh session on every run (runtimeConfig.heartbeat.freshSessionEachRun); wake reason is issue_assigned",
+    );
   });
 });

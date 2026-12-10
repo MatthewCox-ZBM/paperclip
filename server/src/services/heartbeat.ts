@@ -151,7 +151,7 @@ import {
   EXECUTION_REVIEW_PARTICIPANT_RECOVERY_WAKE_REASON,
   deriveTaskKeyWithHeartbeatFallback,
   getAdapterSessionCodec,
-  shouldResetTaskSessionForWake,
+  shouldResetTaskSessionForRun,
   normalizeSessionParams,
   normalizeResumeParamsForAdapter,
   truncateDisplayId,
@@ -174,6 +174,8 @@ export {
   deriveTaskKeyWithHeartbeatFallback,
   shouldResetTaskSessionForWake,
   describeSessionResetReason,
+  shouldResetTaskSessionForRun,
+  describeSessionResetReasonForRun,
   normalizeSessionParams,
   resolveNextSessionState,
 } from "./heartbeat/run-state.js";
@@ -2830,7 +2832,7 @@ export function heartbeatService(
             userId: responsibleUserId, adapterType: agent.adapterType, taskKey: String(context.aiRouterTaskKey),
             overrides: issueAssigneeOverrides?.adapterConfig ?? {},
             existingGrantId: typeof savedIdentity === "string" ? savedIdentity.split(":")[0] : undefined,
-            requireExisting: Boolean(taskSession?.sessionDisplayId) && !shouldResetTaskSessionForWake(context),
+            requireExisting: Boolean(taskSession?.sessionDisplayId) && !shouldResetTaskSessionForRun(agent, context),
             persisted: routerHasPersistedInput ? context.aiRouterSelection as AiConnectionRouterSelection | undefined : undefined,
           });
           aiBinding = selection.binding;
