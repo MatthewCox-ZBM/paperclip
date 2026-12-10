@@ -192,6 +192,7 @@ import {
   importBillingInvoiceSchema,
   importProviderCostsSchema,
   adjustCostSchema,
+  reclassifyFoundryCostsSchema,
   // Sidebar
   upsertSidebarOrderPreferenceSchema,
   recordRecentTaskSchema,
@@ -6522,6 +6523,7 @@ for (const operation of [
   { suffix: "provider-costs/import", schema: importProviderCostsSchema, status: 200, summary: "Import a scoped provider cost report", description: "Reads up to 31 completed UTC days. OpenAI and Anthropic: read with a designated company admin credential, for explicit provider account and project/workspace identifiers. Azure AI Foundry (`provider: \"azure_foundry\"`, `connectionId`): Azure Cost Management's daily usage charges for the whole resource behind one of the company's Foundry connections, read with the Paperclip host's Azure CLI sign-in, which needs Reader on the resource and Cost Management Reader (or Reader) on its subscription; a shared resource reports everyone's use of it. All pages validate before writing. Reimports append only the difference; run costs are not repriced. Report totals remain separate from invoices." },
   { suffix: "invoices", schema: importBillingInvoiceSchema, status: 201, summary: "Import normalized invoice evidence", description: "Idempotent by company, biller, and external invoice ID. Conflicting reuse returns 409. Import atomically creates finance timeline events and does not reprice run costs." },
   { suffix: "events/{eventId}/adjustments", schema: adjustCostSchema, status: 201, summary: "Apply a reviewed cost correction", description: "Requires the expected exact cents, an idempotency key, reason, and pricing evidence. Original amounts and pricing revisions remain in history. Stale reviews return 409; ambiguous or contradictory invoice evidence returns 422." },
+  { suffix: "foundry-reclassifications", schema: reclassifyFoundryCostsSchema, status: 200, summary: "Re-record agent run charges that reached Azure AI Foundry before its connection", description: "Requires company admin access, a Foundry connection of the company, a period, and a reason. Each agent run charge in the period recorded as Anthropic subscription usage becomes a metered Azure AI Foundry charge at the cost its run reported, split per model as run accounting splits it. A dry run, the default, returns the changes and writes nothing. Each change keeps a cost adjustment with the previous amount, status, and pricing; charges already re-recorded are not matched again." },
 ] as const) {
   registry.registerPath({
     method: "post", path: `/api/companies/{companyId}/accounting/${operation.suffix}`, tags: ["costs"],

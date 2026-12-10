@@ -4,22 +4,34 @@
 // the report is every usage charge on the resource: exact for a resource only Paperclip uses, the whole resource's
 // total for a shared one. It is read with the Paperclip host's Azure CLI sign-in, like the connection itself:
 // Resource Graph finds the resource from the connection's endpoint, and Cost Management returns its daily charges.
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
-import { toolConnections, type Db } from "@paperclipai/db";
+import { costAdjustments, costEvents, heartbeatRuns, toolConnections, type Db } from "@paperclipai/db";
 import {
   aiConnectionMetadataSchema,
+  centsToUnits,
   importAzureFoundryCostsSchema,
+  normalizeCents,
+  reclassifyFoundryCostsSchema,
   unitsToCents,
   usdToUnits,
   type AiProviderRouting,
+  type FoundryCostReclassification,
+  type FoundryCostReclassificationSkip,
   type ImportAzureFoundryCosts,
   type ProviderCostImportResult,
+  type ReclassifyFoundryCosts,
 } from "@paperclipai/shared";
+import { withAccountingReadSnapshot, withAccountingTransaction } from "./accounting-transaction.js";
+import { logActivity } from "./activity-log.js";
 import { AzureCliTokenError, getAzureManagementTokenSource, type AzureCliTokenSource } from "./azure-cli-token.js";
+import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
+import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import { foundryHostSignInFailure } from "./foundry-host-sign-in.js";
 import { applyProviderDailyCosts, readBoundedJson, snapshotRevisions, type DailyProviderCost } from "./provider-billing-import.js";
-import { notFound, tooManyRequests, unprocessable } from "../errors.js";
+import { receiptFingerprint } from "./receipt-fingerprint.js";
+import { reportedRunCostUsd, runCostCharges, type RunCostCharge } from "./run-cost-accounting.js";
+import { conflict, notFound, tooManyRequests, unprocessable } from "../errors.js";
 
 /** The biller Foundry spend is recorded under: run costs get the same from `aiRoutingBiller`. */
 const AZURE_FOUNDRY_BILLER = "azure_foundry";
@@ -217,4 +229,161 @@ export async function importAzureFoundryDailyCosts(db: Db, companyId: string, ra
   const expectedRevisions = await snapshotRevisions(db, companyId, account, [resource.name], input);
   const daily = await fetchAzureFoundryDailyCosts(call, resource, input);
   return applyProviderDailyCosts(db, companyId, account, daily, actorId, expectedRevisions);
+}
+
+// Agent runs that reached the Foundry resource before the company had a Foundry connection: Claude Code's own Foundry
+// settings sent them, so the adapter reported them as Anthropic subscription usage and accounting recorded each charge
+// at no cost. Their usage still reports what each run cost, the figure a metered Foundry run is charged, so each charge
+// can be re-recorded as the Foundry charge run cost accounting would have recorded.
+
+/** The biller and billing type a reclassified charge was recorded under, and those it is re-recorded under. */
+const RECLASSIFIED_FROM = { biller: "anthropic", billingType: "subscription_included" } as const;
+const RECLASSIFIED_TO = { biller: AZURE_FOUNDRY_BILLER, billingType: "metered_api" } as const;
+const SKIPPED_SHOWN = 100;
+
+interface ReclassifiedCharge {
+  event: { id: string; agentId: string | null; projectId: string | null; costCents: string; costStatus: string;
+    pricingProvenance: Record<string, unknown> | null; occurredAt: Date };
+  cents: string;
+}
+interface ReclassificationPlan {
+  matched: number;
+  charges: ReclassifiedCharge[];
+  skipped: FoundryCostReclassification["skipped"];
+}
+
+/** The charges run cost accounting records for a run's usage when the run is charged the cost its usage reports. */
+function reportedRunCharges(runId: string, usageJson: unknown): Map<string, RunCostCharge> | FoundryCostReclassificationSkip {
+  const usage = usageJson && typeof usageJson === "object" && !Array.isArray(usageJson) ? usageJson as Record<string, unknown> : {};
+  if (usage.accountingReceiptUnavailable === true) return "receipt_unavailable";
+  const costUsd = reportedRunCostUsd(usage);
+  if (costUsd === null) return "no_reported_cost";
+  return new Map(runCostCharges(runId, usage, costUsd, usdToUnits(costUsd)).map(charge => [charge.idempotencyKey, charge]));
+}
+
+/**
+ * The company's agent run charges in [from, to) recorded as Anthropic subscription usage, each priced at the charge
+ * its run's usage reports. A charge whose model or tokens differ from its run's usage, or that isn't one of the run's
+ * charges, is skipped. With `lock`, the runs and then their charges are locked, in the order run settlement uses.
+ */
+async function planFoundryReclassification(tx: Db, companyId: string, period: { from: string; to: string }, lock: boolean): Promise<ReclassificationPlan> {
+  const inPeriod = and(
+    eq(costEvents.companyId, companyId), eq(costEvents.usageKind, "agent"), eq(costEvents.provider, "anthropic"),
+    eq(costEvents.biller, RECLASSIFIED_FROM.biller), eq(costEvents.billingType, RECLASSIFIED_FROM.billingType),
+    isNotNull(costEvents.heartbeatRunId),
+    gte(costEvents.occurredAt, new Date(`${period.from}T00:00:00.000Z`)), lt(costEvents.occurredAt, new Date(`${period.to}T00:00:00.000Z`)),
+  );
+  const runQuery = tx.select({ id: heartbeatRuns.id, usageJson: heartbeatRuns.usageJson }).from(heartbeatRuns)
+    .where(and(eq(heartbeatRuns.companyId, companyId),
+      inArray(heartbeatRuns.id, tx.select({ id: costEvents.heartbeatRunId }).from(costEvents).where(inPeriod))))
+    .orderBy(asc(heartbeatRuns.id));
+  const runs = lock ? await runQuery.for("update") : await runQuery;
+  const eventQuery = tx.select({
+    id: costEvents.id, agentId: costEvents.agentId, projectId: costEvents.projectId, heartbeatRunId: costEvents.heartbeatRunId,
+    idempotencyKey: costEvents.idempotencyKey, model: costEvents.model, inputTokens: costEvents.inputTokens,
+    cachedInputTokens: costEvents.cachedInputTokens, outputTokens: costEvents.outputTokens,
+    costCents: sql<string>`${costEvents.costCents}::text`, costStatus: costEvents.costStatus,
+    pricingProvenance: costEvents.pricingProvenance, occurredAt: costEvents.occurredAt,
+  }).from(costEvents).where(inPeriod).orderBy(asc(costEvents.id));
+  const events = lock ? await eventQuery.for("update") : await eventQuery;
+
+  const usageByRun = new Map(runs.map(run => [run.id, run.usageJson]));
+  const chargesByRun = new Map<string, Map<string, RunCostCharge> | FoundryCostReclassificationSkip>();
+  const plan: ReclassificationPlan = { matched: events.length, charges: [], skipped: [] };
+  for (const event of events) {
+    const runId = event.heartbeatRunId!;
+    if (!chargesByRun.has(runId)) chargesByRun.set(runId, reportedRunCharges(runId, usageByRun.get(runId)));
+    const charges = chargesByRun.get(runId)!;
+    if (typeof charges === "string") {
+      plan.skipped.push({ eventId: event.id, runId, reason: charges });
+      continue;
+    }
+    const charge = event.idempotencyKey ? charges.get(event.idempotencyKey) : undefined;
+    if (!charge || charge.model !== event.model || charge.inputTokens !== event.inputTokens
+      || charge.cachedInputTokens !== event.cachedInputTokens || charge.outputTokens !== event.outputTokens) {
+      plan.skipped.push({ eventId: event.id, runId, reason: "usage_mismatch" });
+      continue;
+    }
+    plan.charges.push({ event, cents: unitsToCents(charge.units) });
+  }
+  return plan;
+}
+
+function reclassificationSummary(input: { connectionId: string; from: string; to: string; dryRun: boolean },
+  plan: ReclassificationPlan): FoundryCostReclassification {
+  const agents = new Map<string, { events: number; units: bigint }>();
+  const months = new Map<string, { events: number; units: bigint }>();
+  let total = 0n;
+  for (const { event, cents } of plan.charges) {
+    const units = centsToUnits(cents);
+    total += units;
+    for (const [totals, key] of [[agents, event.agentId ?? ""], [months, event.occurredAt.toISOString().slice(0, 7)]] as const) {
+      const entry = totals.get(key) ?? { events: 0, units: 0n };
+      totals.set(key, { events: entry.events + 1, units: entry.units + units });
+    }
+  }
+  return {
+    dryRun: input.dryRun, connectionId: input.connectionId, from: input.from, to: input.to,
+    matchedEvents: plan.matched, reclassifiedEvents: plan.charges.length, totalCents: unitsToCents(total),
+    agents: [...agents].sort(([a, x], [b, y]) => (y.units > x.units ? 1 : y.units < x.units ? -1 : a.localeCompare(b)))
+      .map(([agentId, entry]) => ({ agentId, events: entry.events, cents: unitsToCents(entry.units) })),
+    months: [...months].sort(([a], [b]) => a.localeCompare(b))
+      .map(([month, entry]) => ({ month, events: entry.events, cents: unitsToCents(entry.units) })),
+    skippedEvents: plan.skipped.length, skipped: plan.skipped.slice(0, SKIPPED_SHOWN),
+  };
+}
+
+/**
+ * Re-records the company's agent run charges in [from, to) that reached the resource behind its Foundry connection
+ * before the company used the connection: each Anthropic subscription charge becomes a metered Foundry charge at the
+ * cost its run reported. A dry run reports the charges and changes nothing. Otherwise every charge changes in one
+ * transaction, each with a cost adjustment keeping its previous amount, status and pricing; its reported cost stays
+ * the run's receipt (no cost), so accounting inspection still matches the run. One activity entry records the change,
+ * and the agents' budgets are evaluated again. Charges already re-recorded no longer match, so running it again changes
+ * nothing.
+ */
+export async function reclassifyFoundryRunCosts(db: Db, companyId: string, raw: ReclassifyFoundryCosts, actorId: string): Promise<FoundryCostReclassification> {
+  const input = reclassifyFoundryCostsSchema.parse(raw);
+  const routing = await foundryConnectionRouting(db, companyId, input.connectionId);
+  if (input.dryRun) {
+    const plan = await withAccountingReadSnapshot(db, companyId, tx => planFoundryReclassification(tx, companyId, input, false));
+    return reclassificationSummary(input, plan);
+  }
+  return withAccountingTransaction(db, companyId, async (tx, publications) => {
+    const plan = await planFoundryReclassification(tx, companyId, input, true);
+    const summary = reclassificationSummary(input, plan);
+    if (plan.charges.length === 0) return summary;
+    const pricing = {
+      source: "provider_reported", version: "accounting-receipt/v1",
+      evidence: `Re-recorded from ${RECLASSIFIED_FROM.biller} ${RECLASSIFIED_FROM.billingType}: Claude Code's Foundry settings sent this run to the `
+        + `Azure AI Foundry resource ${routing.baseUrl ?? ""} before the company used Foundry connection ${input.connectionId}; `
+        + "the charge is the cost the run reported, split per model as run cost accounting splits it.",
+    };
+    for (const { event, cents } of plan.charges) {
+      const previousCents = normalizeCents(event.costCents);
+      const [adjustment] = await tx.insert(costAdjustments).values({
+        companyId, costEventId: event.id, idempotencyKey: `foundry-reclassification:${event.id}`,
+        receiptHash: receiptFingerprint({ eventId: event.id, previousCents, correctedCents: cents, connectionId: input.connectionId, reason: input.reason }),
+        previousCents, correctedCents: cents, previousStatus: event.costStatus, previousPricing: event.pricingProvenance ?? {},
+        reason: input.reason, actorId, pricing,
+      }).onConflictDoNothing().returning({ id: costAdjustments.id });
+      if (!adjustment) throw conflict(`Charge ${event.id} was re-recorded as a Foundry charge before and has changed since; review it first.`);
+      await tx.update(costEvents).set({
+        biller: RECLASSIFIED_TO.biller, billingType: RECLASSIFIED_TO.billingType, costCents: sql`${cents}::numeric`,
+        costStatus: "reported", pricingProvenance: pricing,
+      }).where(and(eq(costEvents.companyId, companyId), eq(costEvents.id, event.id)));
+    }
+    const scopes = new Map(plan.charges.map(({ event }) => [`${event.agentId}:${event.projectId}`, event]));
+    for (const event of scopes.values()) await queueBudgetEvaluation(tx, { companyId, agentId: event.agentId, projectId: event.projectId });
+    await notifyDeliveryWork(tx, DELIVERY_QUEUES.agentTimers);
+    await logActivity(tx, {
+      companyId, actorType: "user", actorId, action: "accounting.foundry_costs_reclassified", entityType: "company", entityId: companyId,
+      details: {
+        connectionId: input.connectionId, from: input.from, to: input.to, reason: input.reason,
+        reclassifiedEvents: summary.reclassifiedEvents, totalCents: summary.totalCents, skippedEvents: summary.skippedEvents,
+        reclassifiedFrom: RECLASSIFIED_FROM, reclassifiedTo: RECLASSIFIED_TO,
+      },
+    }, publications);
+    return summary;
+  });
 }

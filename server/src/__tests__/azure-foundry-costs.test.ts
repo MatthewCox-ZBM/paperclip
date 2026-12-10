@@ -4,15 +4,20 @@ import os from "node:os";
 import path from "node:path";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { companies, companyMemberships, createDb, financeEvents, providerBillingSnapshots, toolConnections } from "@paperclipai/db";
+import {
+  activityLog, agents, budgetEvaluationWork, companies, companyMemberships, costAdjustments, costEvents, createDb, financeEvents,
+  heartbeatRuns, providerBillingSnapshots, toolConnections,
+} from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "@paperclipai/db/test-embedded-postgres";
 import { HttpError } from "../errors.js";
+import { accountingIntegrityService } from "../services/accounting-integrity.js";
 import { AzureCliTokenError, setDefaultAzureCliTokenSourceForTests, type AzureCliTokenSource } from "../services/azure-cli-token.js";
 import {
   fetchAzureFoundryDailyCosts,
   foundryResourceSubdomain,
   importAzureFoundryDailyCosts,
   locateFoundryResource,
+  reclassifyFoundryRunCosts,
   type AzureArmCall,
 } from "../services/azure-foundry-costs.js";
 import { aiConnectionService } from "../services/ai-connections.js";
@@ -224,5 +229,117 @@ describe("importing a Foundry connection's Azure charges", () => {
     const { azure, result } = importWith([], signedOut);
     expect(await failure(result)).toMatchObject({ status: 422, details: { code: "azure_cli_unavailable", azureCli: "azure_cli_signed_out" } });
     expect(azure.requests).toHaveLength(0);
+  });
+
+  describe("reclassifying agent run charges that reached Foundry before its connection", () => {
+    const agentId = randomUUID();
+    const runs = { split: randomUUID(), single: randomUUID(), unpriced: randomUUID(), otherModel: randomUUID(), later: randomUUID(), metered: randomUUID() };
+    const subscription = { provider: "anthropic", biller: "anthropic", billingType: "subscription_included" } as const;
+    const period = { connectionId: "", from: "2026-11-01", to: "2026-12-01", reason: "Claude Code's Foundry settings sent these runs" };
+    const charges = async (runId: string) => (await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, runId)))
+      .sort((a, b) => a.idempotencyKey!.localeCompare(b.idempotencyKey!));
+
+    beforeAll(async () => {
+      period.connectionId = connectionId;
+      await db.insert(agents).values({ id: agentId, companyId, name: "Builder", role: "engineer", status: "idle", adapterType: "claude_local" });
+      const usage = (model: string, tokens: [number, number, number], extra: Record<string, unknown> = {}) => ({
+        ...subscription, model, inputTokens: tokens[0], cachedInputTokens: tokens[1], outputTokens: tokens[2], costStatus: "reported", ...extra,
+      });
+      const usageJson: Record<string, Record<string, unknown>> = {
+        // Two models: Opus reported $0.40 and Haiku the rest of the run's $0.50.
+        [runs.split]: usage("claude-opus-5-5", [150, 300, 30], { costUsd: 0.5, cacheAdjustedCostUsd: 0.5, usageByModel: [
+          { model: "claude-opus-5-5", usage: { inputTokens: 100, cachedInputTokens: 200, outputTokens: 20 }, costUsd: 0.4 },
+          { model: "claude-haiku-5-5", usage: { inputTokens: 50, cachedInputTokens: 100, outputTokens: 10 }, costUsd: 0.1 },
+        ] }),
+        [runs.single]: usage("claude-sonnet-5-5", [10, 20, 5], { costUsd: 0.123456 }),
+        [runs.unpriced]: usage("claude-sonnet-5-5", [1, 1, 1]),
+        [runs.otherModel]: usage("claude-sonnet-5-5", [1, 1, 1], { costUsd: 1 }),
+        [runs.later]: usage("claude-sonnet-5-5", [1, 1, 1], { costUsd: 2 }),
+        [runs.metered]: usage("claude-sonnet-5-5", [1, 1, 1], { costUsd: 3, biller: "azure_foundry", billingType: "metered_api" }),
+      };
+      await db.insert(heartbeatRuns).values(Object.entries(usageJson).map(([id, json]) => ({
+        id, companyId, agentId, invocationSource: "on_demand", status: "succeeded",
+        costAccountedAt: new Date(), accountingProjectionVersion: "v2", usageJson: json,
+      })));
+      const charge = (runId: string, key: string, model: string, tokens: [number, number, number], at: string,
+        extra: Partial<typeof costEvents.$inferInsert> = {}): typeof costEvents.$inferInsert => ({
+        companyId, agentId, heartbeatRunId: runId, usageKind: "agent", idempotencyKey: `heartbeat:${runId}:${key}`, ...subscription,
+        model, inputTokens: tokens[0], cachedInputTokens: tokens[1], outputTokens: tokens[2], costCents: 0, reportedCostCents: "0",
+        costStatus: "reported", pricingProvenance: { source: "provider_reported", version: "accounting-receipt/v1" }, occurredAt: new Date(at), ...extra,
+      });
+      await db.insert(costEvents).values([
+        charge(runs.split, "model:0", "claude-opus-5-5", [100, 200, 20], "2026-11-15T10:00:00Z"),
+        charge(runs.split, "model:1", "claude-haiku-5-5", [50, 100, 10], "2026-11-15T10:00:00Z"),
+        charge(runs.single, "final", "claude-sonnet-5-5", [10, 20, 5], "2026-11-20T10:00:00Z"),
+        charge(runs.unpriced, "final", "claude-sonnet-5-5", [1, 1, 1], "2026-11-21T10:00:00Z"),
+        // Recorded under another model than its run's usage names.
+        charge(runs.otherModel, "final", "claude-opus-5-5", [1, 1, 1], "2026-11-22T10:00:00Z"),
+        charge(runs.later, "final", "claude-sonnet-5-5", [1, 1, 1], "2026-12-01T00:00:00Z"),
+        charge(runs.metered, "final", "claude-sonnet-5-5", [1, 1, 1], "2026-11-23T10:00:00Z",
+          { biller: "azure_foundry", billingType: "metered_api", costCents: 300, reportedCostCents: "300" }),
+      ]);
+    });
+
+    const expected = (dryRun: boolean) => ({
+      dryRun, connectionId, from: "2026-11-01", to: "2026-12-01", matchedEvents: 5, reclassifiedEvents: 3, totalCents: "62.3456000",
+      agents: [{ agentId, events: 3, cents: "62.3456000" }], months: [{ month: "2026-11", events: 3, cents: "62.3456000" }], skippedEvents: 2,
+    });
+
+    it("reports, in a dry run, each subscription charge in the period at the cost its run reported, split per model, and changes nothing", async () => {
+      const result = await reclassifyFoundryRunCosts(db, companyId, period, "alice");
+      expect(result).toMatchObject(expected(true));
+      expect(result.skipped.map(entry => [entry.runId, entry.reason]).sort()).toEqual([
+        [runs.otherModel, "usage_mismatch"], [runs.unpriced, "no_reported_cost"],
+      ].sort());
+      expect((await charges(runs.split)).map(row => [row.biller, row.costCents])).toEqual([["anthropic", 0], ["anthropic", 0]]);
+      expect(await db.select().from(costAdjustments).where(eq(costAdjustments.companyId, companyId))).toEqual([]);
+    });
+
+    it("re-records them as metered Foundry charges with their previous values kept, once, and accounting still matches the runs", async () => {
+      expect(await reclassifyFoundryRunCosts(db, companyId, { ...period, dryRun: false }, "alice")).toMatchObject(expected(false));
+
+      expect((await charges(runs.split)).map(row => [row.model, row.biller, row.billingType, row.costCents, row.reportedCostCents, row.costStatus]))
+        .toEqual([
+          ["claude-opus-5-5", "azure_foundry", "metered_api", 40, "0.0000000", "reported"],
+          ["claude-haiku-5-5", "azure_foundry", "metered_api", 10, "0.0000000", "reported"],
+        ]);
+      const [single] = await charges(runs.single);
+      expect(single).toMatchObject({ biller: "azure_foundry", billingType: "metered_api", costCents: 12.3456 });
+      expect(single!.pricingProvenance).toMatchObject({ source: "provider_reported", version: "accounting-receipt/v1" });
+      expect(String(single!.pricingProvenance?.evidence)).toContain("https://my-res.services.ai.azure.com");
+      // Skipped, outside the period, or metered already: left as they were.
+      for (const runId of [runs.unpriced, runs.otherModel, runs.later]) {
+        expect((await charges(runId)).map(row => [row.biller, row.costCents])).toEqual([["anthropic", 0]]);
+      }
+      expect((await charges(runs.metered)).map(row => [row.biller, row.costCents])).toEqual([["azure_foundry", 300]]);
+
+      const adjustments = await db.select().from(costAdjustments).where(eq(costAdjustments.companyId, companyId));
+      expect(adjustments.map(row => [row.previousCents, row.correctedCents, row.previousStatus, row.reason, row.actorId]).sort()).toEqual([
+        ["0.0000000", "10.0000000", "reported", period.reason, "alice"],
+        ["0.0000000", "12.3456000", "reported", period.reason, "alice"],
+        ["0.0000000", "40.0000000", "reported", period.reason, "alice"],
+      ]);
+      expect(adjustments.every(row => row.idempotencyKey === `foundry-reclassification:${row.costEventId}`)).toBe(true);
+      const activity = await db.select().from(activityLog)
+        .where(and(eq(activityLog.companyId, companyId), eq(activityLog.action, "accounting.foundry_costs_reclassified")));
+      expect(activity).toHaveLength(1);
+      expect(activity[0]!.details).toMatchObject({ connectionId, reclassifiedEvents: 3, totalCents: "62.3456000",
+        reclassifiedFrom: { biller: "anthropic", billingType: "subscription_included" }, reclassifiedTo: { biller: "azure_foundry", billingType: "metered_api" } });
+      expect((await db.select().from(budgetEvaluationWork)).some(row => row.companyId === companyId && row.agentId === agentId)).toBe(true);
+
+      // The charges' reported cost is still the runs' receipts, so inspection finds no mismatch.
+      const inspection = await accountingIntegrityService(db).inspect(companyId);
+      expect(inspection.findings.filter(finding => finding.kind === "receipt_mismatch" && (Object.values(runs) as string[]).includes(finding.entityId))).toEqual([]);
+
+      // Running it again matches only what it skipped.
+      expect(await reclassifyFoundryRunCosts(db, companyId, { ...period, dryRun: false }, "alice"))
+        .toMatchObject({ matchedEvents: 2, reclassifiedEvents: 0, totalCents: "0.0000000", skippedEvents: 2 });
+      expect(await db.select().from(costAdjustments).where(eq(costAdjustments.companyId, companyId))).toHaveLength(3);
+    });
+
+    it("works only with the company's own Foundry connection", async () => {
+      expect(await failure(reclassifyFoundryRunCosts(db, otherCompanyId, period, "alice"))).toMatchObject({ status: 404 });
+      expect(await failure(reclassifyFoundryRunCosts(db, companyId, { ...period, connectionId: randomUUID() }, "alice"))).toMatchObject({ status: 404 });
+    });
   });
 });

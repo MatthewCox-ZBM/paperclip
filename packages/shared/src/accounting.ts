@@ -88,6 +88,48 @@ export interface ProviderCostImportResult {
   daysRead: number;
   eventsCreated: number;
 }
+/**
+ * Re-records agent runs that reached a company's Azure AI Foundry resource before the company had a Foundry connection.
+ * Claude Code's own Foundry settings sent those runs, so their charges were recorded as Anthropic subscription usage
+ * with no cost. Each charge in the period becomes a metered Foundry charge at the cost its run reported, split per model
+ * as run accounting splits it. A dry run, the default, reports the changes and writes nothing.
+ */
+export const reclassifyFoundryCostsSchema = z.object({
+  connectionId: z.string().uuid(),
+  from: z.iso.date(),
+  to: z.iso.date(),
+  reason: z.string().trim().min(1).max(1000),
+  dryRun: z.boolean().default(true),
+}).superRefine((input, ctx) => {
+  if (Date.parse(input.to) <= Date.parse(input.from))
+    ctx.addIssue({ code: "custom", path: ["to"], message: "The end date must be after the start date; it is exclusive." });
+});
+export type ReclassifyFoundryCosts = z.input<typeof reclassifyFoundryCostsSchema>;
+/** Why a charge in the period was left as it is. */
+export type FoundryCostReclassificationSkip =
+  /** The run's usage reports no cost. */
+  | "no_reported_cost"
+  /** The run's final usage never arrived, so its charge was settled without a receipt. */
+  | "receipt_unavailable"
+  /** The charge's model or tokens differ from its run's usage, or it isn't a charge run accounting records. */
+  | "usage_mismatch";
+/** A Foundry cost reclassification's changes: in a dry run, the changes it would make. Amounts are exact cents. */
+export interface FoundryCostReclassification {
+  dryRun: boolean;
+  connectionId: string;
+  from: string;
+  to: string;
+  /** The Anthropic subscription charges of agent runs in the period. */
+  matchedEvents: number;
+  /** The charges re-recorded as metered Foundry charges, or that a dry run would re-record. */
+  reclassifiedEvents: number;
+  totalCents: string;
+  agents: Array<{ agentId: string; events: number; cents: string }>;
+  months: Array<{ month: string; events: number; cents: string }>;
+  skippedEvents: number;
+  /** The first 100 skipped charges. */
+  skipped: Array<{ eventId: string; runId: string | null; reason: FoundryCostReclassificationSkip }>;
+}
 export type ImportBillingInvoice = z.input<typeof importBillingInvoiceSchema>;
 export type AdjustCost = z.input<typeof adjustCostSchema>;
 export interface AccountingFinding {
