@@ -23,6 +23,8 @@ export type ReviewState = "unreviewed" | "approved" | "flagged" | "changed";
 /** The Arbitration page's Review filter, which `paperclipai arbitration latest --review` also applies. */
 export const REVIEW_FILTERS = ["all", "pending", "approved", "flagged"] as const;
 export type ReviewFilter = (typeof REVIEW_FILTERS)[number];
+/** The Review filter the Arbitration page opens on: the records still to review. */
+export const PAGE_DEFAULT_REVIEW_FILTER: ReviewFilter = "pending";
 
 export interface ReviewStatus {
   state: ReviewState;

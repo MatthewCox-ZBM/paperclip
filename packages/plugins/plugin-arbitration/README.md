@@ -86,6 +86,9 @@ state, its proposal number and its chosen option. The list's **Review** column a
 - **Changed since review**: the record moved on after its newest review (a new proposal, an answer, an overrule), so
   it needs a fresh review.
 
+The page opens with the Review filter on **Not reviewed or changed**, so the list shows the records still to review.
+**All reviews** shows every record; its address keeps `?review=all`.
+
 Reviews are append-only and the record's page lists them all, newest first, with the reviewer, the time, the state the
 review saw and the note. Only a board user can review: the plugin refuses an agent or the system.
 

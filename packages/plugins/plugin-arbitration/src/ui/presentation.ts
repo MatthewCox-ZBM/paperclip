@@ -4,7 +4,7 @@ import { QUESTION_MAX_LENGTH, type AnalysisQuestion } from "../questions.js";
 import { PAGE_ROUTE } from "../constants.js";
 import type { RecordKind } from "../contract.js";
 import { KIND_FILTERS, type ExchangeEntry, type KindFilter, type RecordRow, type RecordSnapshot } from "../records.js";
-import { REVIEW_FILTERS, type ReviewFilter, type ReviewStatus } from "../reviews.js";
+import { PAGE_DEFAULT_REVIEW_FILTER, REVIEW_FILTERS, type ReviewFilter, type ReviewStatus } from "../reviews.js";
 import type { AnalysisStreamEvent } from "../views.js";
 
 export const KIND_LABELS: Record<RecordKind, string> = { decision: "Decision", audit: "Release audit", agreement: "Agreement" };
@@ -29,7 +29,7 @@ export function readRoute(pathname: string, search: string): Route {
     comment: rest[1] ?? null,
     project: query.get("project") ?? "all",
     kind: (KIND_FILTERS as readonly string[]).includes(kind ?? "") ? (kind as KindFilter) : "all",
-    review: (REVIEW_FILTERS as readonly string[]).includes(review ?? "") ? (review as ReviewFilter) : "all",
+    review: (REVIEW_FILTERS as readonly string[]).includes(review ?? "") ? (review as ReviewFilter) : PAGE_DEFAULT_REVIEW_FILTER,
   };
 }
 
@@ -37,7 +37,7 @@ export function listPath(route: Pick<Route, "project" | "kind" | "review">): str
   const query = new URLSearchParams();
   if (route.project !== "all") query.set("project", route.project);
   if (route.kind !== "all") query.set("kind", route.kind);
-  if (route.review !== "all") query.set("review", route.review);
+  if (route.review !== PAGE_DEFAULT_REVIEW_FILTER) query.set("review", route.review);
   const text = query.toString();
   return `/${PAGE_ROUTE}${text ? `?${text}` : ""}`;
 }
