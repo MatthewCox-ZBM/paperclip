@@ -695,18 +695,25 @@ export function registerPluginCommands(program: Command): void {
   addCommonClientOptions(
     plugin
       .command("bridge:stream")
-      .description("Stream a plugin bridge channel")
+      .description("Stream a plugin bridge channel for one company")
       .argument("<pluginId>", "Plugin ID or key")
       .argument("<channel>", "Stream channel")
       .option("--duration-ms <ms>", "Stop streaming after this many milliseconds")
       .action(async (pluginId: string, channel: string, opts: PluginStreamOptions) => {
         try {
-          const ctx = resolveCommandContext(opts);
-          await streamPluginBridge(ctx.api.apiBase, ctx.api.apiKey, pluginId, channel, parseOptionalInt(opts.durationMs));
+          const ctx = resolveCommandContext(opts, { requireCompany: true });
+          await streamPluginBridge({
+            apiBase: ctx.api.apiBase,
+            apiKey: ctx.api.apiKey,
+            pluginId,
+            channel,
+            companyId: requireCompanyId(ctx),
+          }, parseOptionalInt(opts.durationMs));
         } catch (err) {
           handleCommandError(err);
         }
       }),
+    { includeCompany: true },
   );
   addPluginKeyPost(plugin, "data", "Get plugin URL-keyed data", "data");
   addPluginKeyPost(plugin, "action", "Invoke plugin URL-keyed action", "actions");
@@ -952,29 +959,47 @@ function parseOptionalInt(value: string | undefined): number | undefined {
   return parsed;
 }
 
-async function streamPluginBridge(
-  apiBase: string,
-  apiKey: string | undefined,
-  pluginId: string,
-  channel: string,
-  durationMs: number | undefined,
-): Promise<void> {
+/** One company's plugin bridge stream: the route refuses a request that doesn't name the company. */
+export interface PluginBridgeStreamTarget {
+  apiBase: string;
+  apiKey: string | undefined;
+  pluginId: string;
+  channel: string;
+  companyId: string;
+}
+
+/**
+ * Opens a plugin's bridge stream (server-sent events) for one company and
+ * returns its body, or null when the server sent none. The server subscribes
+ * the stream before it sends the first `:ok` comment line.
+ */
+export async function openPluginBridgeStream(
+  target: PluginBridgeStreamTarget,
+  signal: AbortSignal,
+): Promise<ReadableStream<Uint8Array> | null> {
+  const url = new URL(buildApiUrl(
+    target.apiBase,
+    `/api/plugins/${encodeURIComponent(target.pluginId)}/bridge/stream/${encodeURIComponent(target.channel)}`,
+  ));
+  url.searchParams.set("companyId", target.companyId);
+  const response = await fetch(url.toString(), {
+    headers: target.apiKey ? { authorization: `Bearer ${target.apiKey}` } : undefined,
+    signal,
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(text.trim() || `Request failed with status ${response.status}`);
+  }
+  return response.body;
+}
+
+async function streamPluginBridge(target: PluginBridgeStreamTarget, durationMs: number | undefined): Promise<void> {
   const controller = new AbortController();
   const timer = durationMs === undefined ? null : setTimeout(() => controller.abort(), durationMs);
   try {
-    const response = await fetch(buildApiUrl(
-      apiBase,
-      `/api/plugins/${encodeURIComponent(pluginId)}/bridge/stream/${encodeURIComponent(channel)}`,
-    ), {
-      headers: apiKey ? { authorization: `Bearer ${apiKey}` } : undefined,
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(text.trim() || `Request failed with status ${response.status}`);
-    }
-    if (!response.body) return;
-    const reader = response.body.getReader();
+    const body = await openPluginBridgeStream(target, controller.signal);
+    if (!body) return;
+    const reader = body.getReader();
     const decoder = new TextDecoder();
     while (true) {
       const { value, done } = await reader.read();
