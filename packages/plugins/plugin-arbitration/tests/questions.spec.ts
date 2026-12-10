@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ANALYSIS_MESSAGE_MAX_CHARS, CONVERSATION_ENDED, type DecisionAnalysis } from "../src/analysis.js";
+import { CONVERSATION_ENDED, type DecisionAnalysis } from "../src/analysis.js";
 import {
-  ANSWERING_RULES,
   NOT_NEWEST_ANALYSIS,
   QUESTION_INTERRUPTED_BY_TIMEOUT,
   QUESTION_MAX_LENGTH,
   QUESTION_RUNNING,
-  buildQuestionMessage,
   checkAnswer,
-  commentsSince,
   conversationView,
   effectiveQuestion,
   parseQuestion,
@@ -18,7 +15,7 @@ import {
 } from "../src/questions.js";
 import { holderRecords } from "../src/records.js";
 import { memoryDb } from "./memory-db.js";
-import { comment, threeProposalIssue } from "./fixtures.js";
+import { threeProposalIssue } from "./fixtures.js";
 
 const record = holderRecords(threeProposalIssue, null)[0];
 const claude = { adapterType: "claude_local", adapterConfig: { engine: "cli" } };
@@ -66,29 +63,6 @@ function question(overrides: Partial<AnalysisQuestion> = {}): AnalysisQuestion {
   };
 }
 
-describe("the question message", () => {
-  it("names the decision now, the analysis, the comments added since, the answering rules and the question", () => {
-    const message = buildQuestionMessage({ record, analysis: analysis(), addedCommentIds: ["c-late-1", "c-late-2"], question: "Why not Option B?" });
-    expect(message.split("\n")[0]).toBe("A board user asks about this Arbitration decision and your analysis of it. Answer under the rules below.");
-    expect(message).toContain(`- State: ${record.state}`);
-    expect(message).toContain("- Your analysis: comment comment-analysis, of decided, Option A, posted 2026-12-09 06:10 UTC");
-    expect(message).toContain("read them first");
-    expect(message).toContain("c-late-1, c-late-2");
-    for (const rule of ANSWERING_RULES) expect(message).toContain(`- ${rule}`);
-    expect(message.endsWith("## Question\nWhy not Option B?")).toBe(true);
-  });
-
-  it("says when nothing changed, and when only the labels changed", () => {
-    expect(buildQuestionMessage({ record, analysis: analysis(), addedCommentIds: [], question: "Q" })).toContain("Nothing changed");
-    expect(buildQuestionMessage({ record, analysis: analysis({ recordState: "developer" }), addedCommentIds: [], question: "Q" })).toContain("No comment was added, but the decision's state");
-  });
-
-  it("refuses a message over the limit Paperclip passes to an agent", () => {
-    const many = Array.from({ length: 400 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`);
-    expect(() => buildQuestionMessage({ record, analysis: analysis(), addedCommentIds: many, question: "Q" })).toThrow(`over the ${ANALYSIS_MESSAGE_MAX_CHARS}`);
-  });
-});
-
 describe("parseQuestion and checkAnswer", () => {
   it("refuses an empty question and one over 4,000 characters", () => {
     expect(() => parseQuestion("  ")).toThrow("Write a question first.");
@@ -101,18 +75,6 @@ describe("parseQuestion and checkAnswer", () => {
     expect(checkAnswer(null)).toMatchObject({ ok: false, reason: expect.stringContaining("without a reply") });
     expect(checkAnswer("   ")).toMatchObject({ ok: false });
     expect(checkAnswer("Ask [@Arbiter](agent://agent-arbiter) about it.")).toEqual({ ok: true, answer: "Ask Arbiter about it." });
-  });
-});
-
-describe("commentsSince", () => {
-  it("lists the comments after the analysis's own, oldest first, leaving out deleted and analysis comments", () => {
-    const own = comment({ id: "comment-analysis", issueId: record.issueId, createdAt: new Date("2026-12-09T06:10:00Z") });
-    const before = comment({ id: "c-before", issueId: record.issueId, createdAt: new Date("2026-12-09T06:00:00Z") });
-    const later = comment({ id: "c-later", issueId: record.issueId, createdAt: new Date("2026-12-09T07:00:00Z") });
-    const first = comment({ id: "c-first", issueId: record.issueId, createdAt: new Date("2026-12-09T06:30:00Z") });
-    const deleted = comment({ id: "c-deleted", issueId: record.issueId, createdAt: new Date("2026-12-09T06:40:00Z"), deletedAt: new Date() });
-    const otherAnalysis = comment({ id: "c-other-analysis", issueId: record.issueId, createdAt: new Date("2026-12-09T06:50:00Z") });
-    expect(commentsSince(analysis(), [later, own, before, first, deleted, otherAnalysis], new Set(["comment-analysis", "c-other-analysis"]))).toEqual(["c-first", "c-later"]);
   });
 });
 

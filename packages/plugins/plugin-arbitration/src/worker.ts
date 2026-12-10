@@ -12,7 +12,6 @@ import {
 } from "@paperclipai/plugin-sdk";
 import {
   ANALYSIS_ACTIVITY_ACTION,
-  ANALYSIS_HISTORY_MAX_CHARS,
   CONVERSATION_ENDED,
   INTERRUPTED_BY_RESTART,
   INTERRUPTED_BY_TIMEOUT,
@@ -21,11 +20,9 @@ import {
   analystLaneRefusal,
   analysisView,
   automaticAnalysisCheck,
-  buildAnalysisMessage,
   checkReply,
   confirmationRefusal,
   effectiveAnalysis,
-  historySize,
   postedAnalysisComment,
   sqlAnalysisStore,
   staleCutoff,
@@ -40,6 +37,7 @@ import {
 } from "./analysis.js";
 import { ACTION_KEYS, ANALYST_AGENT_KEY, CONFIG_KEYS, DATA_KEYS, PLUGIN_ID, analysisStreamChannel } from "./constants.js";
 import { AGREEMENT_ID_LENGTH, oneOf } from "./contract.js";
+import { analysisAuthorship, buildAnalysisMessage, buildQuestionMessage, entriesSince, type AnalysisAuthorship } from "./messages.js";
 import {
   CONVERSATION_ENDED_ACTIVITY_ACTION,
   NOT_NEWEST_ANALYSIS,
@@ -47,9 +45,7 @@ import {
   QUESTION_INTERRUPTED_BY_RESTART,
   QUESTION_INTERRUPTED_BY_TIMEOUT,
   QUESTION_RUNNING,
-  buildQuestionMessage,
   checkAnswer,
-  commentsSince,
   conversationView,
   effectiveQuestion,
   parseQuestion,
@@ -637,15 +633,10 @@ async function readyAnalyst(ctx: PluginContext, companyId: string): Promise<Agen
 function promptFor(
   record: RecordRow,
   entries: ReturnType<typeof exchangeEntries>,
-  previous: readonly DecisionAnalysis[],
+  authorship: AnalysisAuthorship,
 ): { prompt: string; refusal: null } | { prompt: null; refusal: string } {
-  const size = historySize(entries);
-  if (size > ANALYSIS_HISTORY_MAX_CHARS) {
-    return { prompt: null, refusal: `This decision's description and comments are ${size} characters, over the ${ANALYSIS_HISTORY_MAX_CHARS} one analysis may read` };
-  }
-  const analysisCommentIds = new Set(previous.flatMap((analysis) => (analysis.commentId ? [analysis.commentId] : [])));
   try {
-    return { prompt: buildAnalysisMessage(record, entries, analysisCommentIds), refusal: null };
+    return { prompt: buildAnalysisMessage(record, entries, authorship), refusal: null };
   } catch (error) {
     return { prompt: null, refusal: errorText(error) };
   }
@@ -681,7 +672,8 @@ async function beginAnalysis(ctx: PluginContext, stores: Stores, request: Analys
     if (origin === "click") throw new Error(QUESTION_RUNNING);
     return null;
   }
-  const built = promptFor(record, exchangeEntries(issue, comments, agentSummaries(agents), null), previous);
+  const analystAgentId = (await ctx.agents.managed.get(ANALYST_AGENT_KEY, companyId)).agent?.id ?? null;
+  const built = promptFor(record, exchangeEntries(issue, comments, agentSummaries(agents), null), analysisAuthorship(previous, analystAgentId));
   if (built.refusal !== null && origin === "click") throw new Error(built.refusal);
   const agent = await readyAnalyst(ctx, companyId);
   const refusal = built.refusal ?? analystRefusal(agent);
@@ -815,7 +807,7 @@ async function askQuestion(
   if (settings) throw new Error(settings);
   const text = parseQuestion(params.question);
   const analysisId = requiredString(params, "analysisId");
-  const { comments, record } = await findRecord(ctx, companyId, requiredString(params, "issueId"), null);
+  const { issue, comments, record } = await findRecord(ctx, companyId, requiredString(params, "issueId"), null);
   if (record.kind !== "decision") throw new Error("Only a decision's analysis takes questions");
   const now = new Date();
   await stores.questions.interruptRunning({ error: QUESTION_INTERRUPTED_BY_TIMEOUT, finishedAt: now.toISOString(), companyId, startedBefore: staleCutoff(now) });
@@ -828,8 +820,9 @@ async function askQuestion(
   const { agent, lookupRefusal } = await readAnalyst(ctx, companyId);
   const refusal = lookupRefusal ?? analystRefusal(agent);
   if (refusal) throw new Error(refusal);
-  const analysisCommentIds = new Set(analyses.flatMap((candidate) => (candidate.commentId ? [candidate.commentId] : [])));
-  const prompt = buildQuestionMessage({ record, analysis, addedCommentIds: commentsSince(analysis, comments, analysisCommentIds), question: text });
+  const entries = exchangeEntries(issue, comments, agentSummaries(await ctx.agents.list({ companyId })), null);
+  const added = entriesSince(analysis, entries, analysisAuthorship(analyses, agent?.id ?? null));
+  const prompt = buildQuestionMessage({ record, analysis, added, question: text });
   const question: AnalysisQuestion = {
     id: randomUUID(),
     companyId,

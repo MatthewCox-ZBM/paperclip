@@ -1,6 +1,6 @@
 import type { Agent, IssueComment, PluginDatabaseClient } from "@paperclipai/plugin-sdk";
 import { oneOf, type DecisionState } from "./contract.js";
-import { iso, snapshotMatches, type ExchangeEntry, type RecordRow, type RecordSnapshot } from "./records.js";
+import { iso, snapshotMatches, type RecordRow, type RecordSnapshot } from "./records.js";
 
 export const ANALYSIS_STATUSES = ["running", "done", "failed", "interrupted"] as const;
 export type AnalysisStatus = (typeof ANALYSIS_STATUSES)[number];
@@ -8,8 +8,6 @@ export type AnalysisStatus = (typeof ANALYSIS_STATUSES)[number];
 export const ANALYSIS_ORIGINS = ["click", "automatic"] as const;
 export type AnalysisOrigin = (typeof ANALYSIS_ORIGINS)[number];
 export const ANALYSIS_ACTIVITY_ACTION = "arbitration.decision_analyzed";
-export const ANALYSIS_MESSAGE_MAX_CHARS = 12_000;
-export const ANALYSIS_HISTORY_MAX_CHARS = 300_000;
 export const ANALYSIS_LISTEN_WINDOW_MS = 30 * 60 * 1000;
 export const ANALYSIS_STALE_AFTER_MS = ANALYSIS_LISTEN_WINDOW_MS + 2 * 60 * 1000;
 /**
@@ -157,91 +155,6 @@ export function staleCutoff(now: Date): string {
 export function effectiveAnalysis(analysis: DecisionAnalysis, now: Date): DecisionAnalysis {
   if (!isStale(analysis, now)) return analysis;
   return { ...analysis, status: "interrupted", error: INTERRUPTED_BY_TIMEOUT };
-}
-
-export function historySize(entries: readonly ExchangeEntry[]): number {
-  return entries.reduce((total, entry) => total + (entry.deleted ? 0 : entry.body.length), 0);
-}
-
-function minute(value: string | null): string {
-  return value ? `${value.slice(0, 16).replace("T", " ")} UTC` : "time unknown";
-}
-
-function authorName(entry: ExchangeEntry): string {
-  if (entry.authorType === "agent") return entry.authorAgentName ?? `agent ${entry.authorAgentId?.slice(0, 8) ?? ""}`.trim();
-  return entry.authorType === "user" ? "a board user" : "the system";
-}
-
-function verdictText(entry: ExchangeEntry): string {
-  if (entry.verdict === "decided") return `decided, Option ${entry.option ?? "?"}`;
-  if (entry.verdict === "reserved") return `reserved${entry.category ? ` (${entry.category})` : ""}`;
-  return entry.verdict ?? "no verdict label";
-}
-
-export function entryHeading(entry: ExchangeEntry, analysisCommentIds: ReadonlySet<string>): string {
-  if (analysisCommentIds.has(entry.id)) return "Earlier analysis (leave it out)";
-  if (entry.source === "description") return "Proposal 1 (the issue's description)";
-  const proposal = entry.proposal ?? "?";
-  switch (entry.step) {
-    case "proposal":
-      return `Proposal ${proposal}`;
-    case "verdict":
-      return `Verdict on proposal ${proposal}: ${verdictText(entry)}`;
-    case "progress":
-      return `Arbiter progress on proposal ${proposal}`;
-    case "developer":
-      return `Put to the developer (proposal ${proposal})`;
-    case "answered":
-      return `Developer's answer (proposal ${proposal})`;
-    case "overruled":
-      return `Developer overruled the verdict (proposal ${proposal})`;
-    case null:
-      return "Comment (no step label)";
-    default:
-      return `Comment (step ${entry.step})`;
-  }
-}
-
-export function exchangeIndex(entries: readonly ExchangeEntry[], analysisCommentIds: ReadonlySet<string>): string[] {
-  return entries
-    .filter((entry) => !entry.deleted)
-    .map((entry) => {
-      const id = entry.source === "description" ? "description" : entry.id;
-      return `- ${id}: ${entryHeading(entry, analysisCommentIds)} (${minute(entry.at)}, ${authorName(entry)})`;
-    });
-}
-
-export function buildAnalysisMessage(
-  record: RecordRow,
-  entries: readonly ExchangeEntry[],
-  analysisCommentIds: ReadonlySet<string>,
-): string {
-  const lines = [
-    "Analyze this Arbitration decision and reply with the synopsis your instructions describe.",
-    "",
-    "## Decision",
-    `- Issue: ${record.identifier ?? "(no identifier)"} (id ${record.issueId})`,
-    `- Title: ${record.title}`,
-    `- State: ${record.state ?? "no state label"}`,
-    `- Latest proposal: ${record.proposal ?? "unknown"}`,
-    `- Chosen option: ${record.option ?? "none"}`,
-    `- Subject items: ${record.subject.join(", ") || "none"}`,
-    "",
-    "## Read the full text",
-    `- The description (proposal 1): GET /api/issues/${record.issueId}`,
-    `- Every comment, oldest first: GET /api/issues/${record.issueId}/comments?order=asc`,
-    "- Match each comment to the index below by its id, and leave out the comments the index marks as an earlier analysis.",
-    "",
-    "## Exchange, oldest first",
-    ...exchangeIndex(entries, analysisCommentIds),
-  ];
-  const message = lines.join("\n");
-  if (message.length > ANALYSIS_MESSAGE_MAX_CHARS) {
-    throw new Error(
-      `This decision's index is ${message.length} characters, over the ${ANALYSIS_MESSAGE_MAX_CHARS} Paperclip passes to an agent: it has too many entries to analyze in one run`,
-    );
-  }
-  return message;
 }
 
 function headingLine(lines: readonly string[], heading: string, from: number): number {

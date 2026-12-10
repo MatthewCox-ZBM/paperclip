@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { extractAgentMentionIds } from "@paperclipai/shared";
 import {
-  ANALYSIS_MESSAGE_MAX_CHARS,
   AUTOMATIC_ANALYSIS_STATES,
   ANALYSIS_STALE_AFTER_MS,
   INTERRUPTED_BY_TIMEOUT,
@@ -12,10 +11,7 @@ import {
   analystInSetup,
   analystLaneRefusal,
   automaticAnalysisCheck,
-  buildAnalysisMessage,
   checkReply,
-  exchangeIndex,
-  historySize,
   confirmationQuestion,
   confirmationRefusal,
   needsConfirmation,
@@ -29,21 +25,17 @@ import {
   type DecisionAnalysis,
 } from "../src/analysis.js";
 import { DECISION_STATES, type DecisionState } from "../src/contract.js";
-import { agentSummaries, exchangeEntries, holderRecords } from "../src/records.js";
+import { holderRecords } from "../src/records.js";
 import { memoryDb } from "./memory-db.js";
 import {
   ARBITER,
-  COORDINATOR,
   THREE_PROPOSAL_ID,
-  agent,
   comment,
   threeProposalComments,
   threeProposalIssue,
 } from "./fixtures.js";
 
-const agents = agentSummaries([agent(ARBITER, "HL7 Arbiter"), agent(COORDINATOR, "HL7 Coordinator")]);
 const [record] = holderRecords(threeProposalIssue, threeProposalComments);
-const entries = exchangeEntries(threeProposalIssue, threeProposalComments, agents, null);
 
 const SYNOPSIS = [
   "## 1. Problem encountered",
@@ -82,47 +74,6 @@ function analysis(overrides: Partial<DecisionAnalysis>): DecisionAnalysis {
     ...overrides,
   };
 }
-
-describe("buildAnalysisMessage", () => {
-  it("names the decision and indexes a three-proposal exchange by comment id, oldest first, under the host's limit", () => {
-    const message = buildAnalysisMessage(record, entries, new Set());
-    expect(message.length).toBeLessThan(ANALYSIS_MESSAGE_MAX_CHARS);
-    expect(message).toContain(`- Issue: HLA-9001 (id ${THREE_PROPOSAL_ID})`);
-    expect(message).toContain("- State: decided");
-    expect(message).toContain("- Latest proposal: 3");
-    expect(message).toContain("- Chosen option: A");
-    expect(message).toContain(`GET /api/issues/${THREE_PROPOSAL_ID}/comments?order=asc`);
-    expect(exchangeIndex(entries, new Set())).toEqual([
-      "- description: Proposal 1 (the issue's description) (2026-12-09 04:14 UTC, HL7 Coordinator)",
-      "- 33333333-0000-4000-8000-0000000000a1: Verdict on proposal 1: rejected (2026-12-09 05:00 UTC, HL7 Arbiter)",
-      "- 33333333-0000-4000-8000-0000000000a2: Proposal 2 (2026-12-09 05:10 UTC, HL7 Coordinator)",
-      "- 33333333-0000-4000-8000-0000000000a3: Verdict on proposal 2: rejected (2026-12-09 05:20 UTC, HL7 Arbiter)",
-      "- 33333333-0000-4000-8000-0000000000a4: Proposal 3 (2026-12-09 05:30 UTC, HL7 Coordinator)",
-      "- 33333333-0000-4000-8000-0000000000a5: Verdict on proposal 3: decided, Option A (2026-12-09 05:40 UTC, HL7 Arbiter)",
-    ]);
-    expect(message).not.toContain("Body of");
-  });
-
-  it("marks earlier analyses for the analyst to leave out, and leaves deleted comments out of the index", () => {
-    const earlier = comment({ id: "44444444-0000-4000-8000-000000000001", issueId: THREE_PROPOSAL_ID, authorAgentId: "agent-analyst", createdAt: new Date("2026-12-09T06:00:00Z") });
-    const deleted = comment({ id: "44444444-0000-4000-8000-000000000002", issueId: THREE_PROPOSAL_ID, deletedAt: new Date("2026-12-09T06:05:00Z"), createdAt: new Date("2026-12-09T06:01:00Z") });
-    const withEarlier = exchangeEntries(threeProposalIssue, [...threeProposalComments, earlier, deleted], agents, null);
-    const index = exchangeIndex(withEarlier, new Set([earlier.id]));
-    expect(index.at(-1)).toBe("- 44444444-0000-4000-8000-000000000001: Earlier analysis (leave it out) (2026-12-09 06:00 UTC, agent agent-an)");
-    expect(index.some((line) => line.includes(deleted.id))).toBe(false);
-  });
-
-  it("refuses a decision whose index would pass the 12,000 characters Paperclip shows the agent", () => {
-    const many = Array.from({ length: 200 }, (_, n) =>
-      comment({ id: `55555555-0000-4000-8000-${String(n).padStart(12, "0")}`, issueId: THREE_PROPOSAL_ID, kvLabels: { "arbitration.step": "progress", "arbitration.proposal": "3" } }));
-    const large = exchangeEntries(threeProposalIssue, many, agents, null);
-    expect(() => buildAnalysisMessage(record, large, new Set())).toThrow("over the 12000 Paperclip passes to an agent");
-  });
-
-  it("measures the history from the description and comments that aren't deleted", () => {
-    expect(historySize(entries)).toBe(threeProposalIssue.description!.length + threeProposalComments.reduce((total, entry) => total + entry.body.length, 0));
-  });
-});
 
 describe("needsConfirmation", () => {
   it.each([

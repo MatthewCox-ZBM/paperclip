@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentSessionEvent } from "@paperclipai/plugin-sdk";
+import { PLUGIN_SESSION_MESSAGE_MAX_CHARS, type AgentSessionEvent } from "@paperclipai/plugin-sdk";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
 import { ACTION_KEYS, ANALYST_AGENT_KEY, DATA_KEYS, analysisStreamChannel } from "../src/constants.js";
 import manifest from "../src/manifest.js";
@@ -25,6 +25,7 @@ import {
   agreementComments,
   agreementIssue,
   auditIssue,
+  comment,
   decisionComments,
   decisionIssue,
   issue,
@@ -230,7 +231,7 @@ describe("analysis", () => {
     await expect(analyze({ issueId: "a1" })).rejects.toThrow("Only a decision can be analyzed");
   });
 
-  it("creates the analyst, sends it an index of the decision, and posts its reply as the analyst without waking anyone", async () => {
+  it("creates the analyst, sends it the decision's exchange whole, and posts its reply as the analyst without waking anyone", async () => {
     const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
     const create = vi.spyOn(harness.ctx.agents.sessions, "create");
     const post = vi.spyOn(harness.ctx.issues, "createComment");
@@ -240,8 +241,12 @@ describe("analysis", () => {
     expect(agent).toMatchObject({ name: "Arbitration Analyst", adapterType: "claude_local", status: "idle" });
     expect(create).toHaveBeenCalledWith(agent.id, COMPANY, { taskKey: analysisTaskKey(result.analysisId), reason: "Arbitration decision analysis" });
     const prompt = send.mock.calls[0][2].prompt;
-    expect(prompt).toContain(`GET /api/issues/${decisionId}/comments?order=asc`);
-    expect(prompt).toContain("Verdict on proposal 3: decided, Option A");
+    expect(prompt).not.toContain("/comments?order=asc");
+    expect(prompt).toContain(`<entry id="description" label="Proposal 1 (the issue's description)"`);
+    expect(prompt).toContain('label="Verdict on proposal 3: decided, Option A"');
+    const order = [threeProposalIssue.description!, ...threeProposalComments.map((entry) => entry.body)].map((body) => prompt.indexOf(body));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(db.analyses).toEqual([expect.objectContaining({ id: result.analysisId, status: "running", run_id: result.runId, agent_id: agent.id, record_state: "decided", record_proposal: 3, record_option: "A", origin: "click", requested_by_user_id: "local-board" })]);
 
     finish({ runId: result.runId, eventType: "done", message: `Here it is.\n${SYNOPSIS}`, adapterSessionId: "claude-session-1", workspaceCwd: "/srv/workspaces/analyst" });
@@ -266,19 +271,47 @@ describe("analysis", () => {
     expect(view.analysis).toMatchObject({ latest: { id: result.analysisId }, outOfDate: false, badges: { [commentId]: "current" } });
   });
 
-  it("marks an earlier analysis in the next one's index and badges it superseded", async () => {
+  it("leaves an earlier analysis out of the next one's message and badges it superseded", async () => {
     const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
     const first = await analyze();
     finish({ runId: first.runId, eventType: "done", message: SYNOPSIS });
     await settledAs(first.analysisId, "done");
     const firstComment = String(db.analyses[0].comment_id);
     const second = await analyze();
-    expect(send.mock.calls[1][2].prompt).toContain(`- ${firstComment}: Earlier analysis (leave it out)`);
+    const prompt = send.mock.calls[1][2].prompt;
+    expect(prompt).not.toContain(firstComment);
+    expect(prompt).not.toContain("**Decision analysis**");
+    expect(prompt).toContain("Its 1 earlier analysis is left out.");
     finish({ runId: second.runId, eventType: "done", message: SYNOPSIS });
     await settledAs(second.analysisId, "done");
     const view = await harness.getData<ExchangeView>(DATA_KEYS.exchange, { companyId: COMPANY, issueId: decisionId });
     expect(view.analysis?.badges).toEqual({ [String(db.analyses[1].comment_id)]: "current", [firstComment]: "superseded" });
     expect(view.analysis?.latest?.id).toBe(second.analysisId);
+  });
+
+  it("leaves out an analysis the plugin didn't record because the analyst wrote it", async () => {
+    const agent = (await harness.ctx.agents.managed.reconcile(ANALYST_AGENT_KEY, COMPANY)).agent!;
+    const unrecorded = comment({ id: "74d6fcf9-0000-4000-8000-000000000001", issueId: decisionId, authorAgentId: agent.id, body: "**Decision analysis** from an interrupted run", createdAt: new Date("2026-12-09T05:50:00Z") });
+    const note = comment({ id: "74d6fcf9-0000-4000-8000-000000000002", issueId: decisionId, authorAgentId: COORDINATOR, body: "A coordinator note after the verdict", createdAt: new Date("2026-12-09T05:55:00Z") });
+    harness.seed({ issueComments: [unrecorded, note] });
+    const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
+    await analyze();
+    const prompt = send.mock.calls[0][2].prompt;
+    expect(prompt).not.toContain(unrecorded.id);
+    expect(prompt).not.toContain("interrupted run");
+    expect(prompt).toContain("Its 1 earlier analysis is left out.");
+    expect(prompt).toContain(`<entry id="${note.id}" label="Comment (no step label)" author="Coordinator" at="2026-12-09 05:55 UTC">\nA coordinator note after the verdict\n</entry>`);
+  });
+
+  it("refuses a click whose message is over the host's limit, with its size, before creating the analyst or starting a run", async () => {
+    harness.seed({ issues: [{ ...threeProposalIssue, description: "x".repeat(PLUGIN_SESSION_MESSAGE_MAX_CHARS) }] });
+    const create = vi.spyOn(harness.ctx.agents.sessions, "create");
+    const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
+    await expect(analyze()).rejects.toThrow(/^This decision's analysis message is \d+ characters, over the 100000 Paperclip passes to an agent$/);
+    expect(create).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(db.analyses).toHaveLength(0);
+    expect((await harness.ctx.agents.managed.get(ANALYST_AGENT_KEY, COMPANY)).agent).toBeNull();
   });
 
   it("posts nothing when the run ends with no reply text, or without the three headings", async () => {
@@ -591,6 +624,16 @@ describe("automatic analysis", () => {
     expect(db.analyses).toHaveLength(1);
   });
 
+  it("records an automatic analysis whose message is over the host's limit as failed, with its size, and starts no run", async () => {
+    harness.seed({ issues: [{ ...threeProposalIssue, description: "x".repeat(PLUGIN_SESSION_MESSAGE_MAX_CHARS) }] });
+    const create = vi.spyOn(harness.ctx.agents.sessions, "create");
+    const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
+    await updated();
+    expect(create).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(db.analyses).toEqual([expect.objectContaining({ status: "failed", origin: "automatic", error: expect.stringMatching(/^This decision's analysis message is \d+ characters, over the 100000 Paperclip passes to an agent$/) })]);
+  });
+
   it("records an automatic analysis the lane guard refuses as failed, with the board command, and starts no run", async () => {
     const create = vi.spyOn(harness.ctx.agents.sessions, "create");
     const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
@@ -696,6 +739,23 @@ describe("questions about an analysis", () => {
     const view = await exchange();
     expect(view.conversation?.threads[analysisId]).toEqual([expect.objectContaining({ question: "Why not Option B?", answer: "Because Arbiter rejected it.", status: "done" })]);
     expect(view.conversation?.terminalCommands[analysisId]).toBe("cd /srv/workspaces/analyst && claude --resume claude-a1-later --fork-session");
+  });
+
+  it("puts the comments added since the analysis into the question whole, leaving out analyses the plugin didn't record", async () => {
+    const { analysisId } = await analyzed();
+    const agent = (await harness.ctx.agents.managed.get(ANALYST_AGENT_KEY, COMPANY)).agent!;
+    harness.seed({ issueComments: [
+      comment({ id: "c-added-note", issueId: decisionId, authorAgentId: COORDINATOR, body: "The developer asked for Option B after all", createdAt: new Date("2026-12-09T11:00:00Z") }),
+      comment({ id: "c-unrecorded-analysis", issueId: decisionId, authorAgentId: agent.id, body: "**Decision analysis** nobody recorded", createdAt: new Date("2026-12-09T11:05:00Z") }),
+    ] });
+    const send = vi.spyOn(harness.ctx.agents.sessions, "sendMessage");
+    await ask(analysisId);
+    const prompt = send.mock.calls[0][2].prompt;
+    expect(prompt).toContain('- 1 comment was added since, under "Comments added since your analysis": read it first.');
+    expect(prompt).toContain('## Comments added since your analysis\n<entry id="c-added-note" label="Comment (no step label)" author="Coordinator" at="2026-12-09 11:00 UTC">\nThe developer asked for Option B after all\n</entry>');
+    expect(prompt).not.toContain("c-unrecorded-analysis");
+    expect(prompt).not.toContain("nobody recorded");
+    expect(prompt).not.toContain("/comments?order=asc");
   });
 
   it("records an empty reply or a failed run as a failed question", async () => {

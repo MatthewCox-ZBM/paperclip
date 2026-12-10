@@ -134,8 +134,11 @@ an overrule), so it can be run again.
    (`runner: "legacy"`, `adapterConfig.engine: "cli"`); see **The analyst's runner and engine**. Paperclip creates
    every agent paused while it prepares it, so the first click waits
    up to eight seconds for that to finish. The plugin then opens an agent session with the analyst and sends one
-   message: the decision's labels and an index of its exchange, one line per entry with the comment id and the step
-   the plugin read from its labels. The analyst reads the full text itself through Paperclip's API. The click returns
+   message: the decision's labels and its whole exchange, oldest first: the description (proposal 1) and every
+   comment, each with its id, the step the plugin read from its labels, its author and time, and its body. Deleted
+   comments and every analysis are left out: a comment whose id an analysis recorded, or one the analyst agent wrote
+   (it posts nothing else), so an analysis whose record lost its comment id is left out too. The analyst doesn't
+   fetch the decision's comments. The click returns
    once the run starts. The worker streams each analysis's start and end on the channel `analyses.<company id>`, and
    the record page reloads when one of its analyses changes. While the stream isn't connected, the page reloads the
    record every ten seconds until the analysis ends.
@@ -199,12 +202,12 @@ synopsis, with the question and its run. Nothing is posted on the decision's iss
   decision is running, analysis is switched off in the settings, the analyst is paused, still being set up or on a
   runner it can't use (as for **Analyze**), or the question is empty or over 4,000 characters. Questions go only to
   the decision's newest done analysis.
-- The plugin sends one message: the decision's state, latest proposal and chosen option now, the ids of the comments
-  added since the analysis (read them first), the answering rules (`ANSWERING_RULES` in `src/questions.ts`, also in the
-  analyst's instructions under "Questions") and the question. The analyst answers from the decision's issue and
-  comments, its analysis, and the Paperclip issues and documents they link to, through Paperclip's API; it cites the
-  comment or proposal behind each fact, names its assumptions, says when the record doesn't answer, and changes
-  nothing.
+- The plugin sends one message: the decision's state, latest proposal and chosen option now, the comments added since
+  the analysis, whole and with analyses left out as for an analysis (read them first), the answering rules
+  (`ANSWERING_RULES` in `src/questions.ts`, also in the analyst's instructions under "Questions") and the question. The
+  analyst answers from the decision's exchange in its conversation, those comments, its analysis, and the Paperclip
+  issues and documents they cite, through Paperclip's API; it cites the comment or proposal behind each fact, names
+  its assumptions, says when the record doesn't answer, and changes nothing.
 - The answer is saved with the question, with agent mention links turned into plain names. A run that ends with no
   reply text is recorded as a failed question, with the reason. When Paperclip no longer has the session, the plugin
   marks the conversation ended: "This conversation has ended. Analyze again to start a new one."
@@ -236,11 +239,10 @@ answered question), when the analyst isn't on `claude_local`, and when its adapt
 
 | Limit | Value | What the plugin does |
 | --- | --- | --- |
-| Message Paperclip passes to an agent | 12,000 characters (`MAX_AGENT_SESSION_MESSAGE_CHARS`, server `heartbeat/run-preparation.ts`) | Sends an index, not the text; refuses a decision whose index is longer. |
-| A decision's description and comments | 300,000 characters | Refuses a longer decision, so one click can't start an unbounded run. |
+| Message Paperclip passes to an agent | 100,000 characters for a plugin's session message (`PLUGIN_SESSION_MESSAGE_MAX_CHARS`, shared constants, re-exported by the plugin SDK); the host refuses a longer one | Refuses a decision whose message is longer, with its size: a click sees it, an automatic analysis records it as its failure. |
 | How long Paperclip delivers the run's events | 30 minutes from the send (`SESSION_EVENT_SUBSCRIPTION_TIMEOUT_MS`, server `plugin-host-services.ts`) | The analyst's run stops at 25 minutes. An analysis still running after 32 minutes shows as interrupted and can be run again. |
 | A worker restart | The run's reply can't reach the new worker | At start the worker marks every running analysis and question interrupted. |
-| A question | 4,000 characters; its message, with the comment ids added since the analysis, 12,000 | Refuses a longer question, or a message over the limit (analyze again). A question still running after 32 minutes shows as interrupted. |
+| A question | 4,000 characters; its message, with the comments added since the analysis, 100,000 | Refuses a longer question, or a message over the limit (analyze again). A question still running after 32 minutes shows as interrupted. |
 | No reply, or a reply without the three headings | Paperclip sends no reply text when the run's last message opens with a narration phrase | Marks the analysis failed and posts nothing. |
 | A call outside a click | The run's reply arrives outside any click, so posting is allowed only for a company with saved plugin settings | The page and the action refuse until the settings are saved once. |
 | A new agent's setup | Paperclip creates an agent paused, in lifecycle state `preparing` or `verifying`, then readies it | The click waits up to eight seconds; after that the page and the action say the analyst is still being set up. |
