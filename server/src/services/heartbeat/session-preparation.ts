@@ -8,7 +8,7 @@ import { aiConnectionSessionCompatibilityInputs, managedAiSessionIdentityCompati
 import { createNativeSessionHandoffLoader } from "../native-runtime/native-session-handoff.js";
 import { agentInstructionsService } from "../agent-instructions.js";
 import {
-  describeSessionResetReason, shouldResetTaskSessionForWake, isCanonicalSessionIdForAdapter,
+  describeSessionResetReasonForRun, shouldResetTaskSessionForRun, isCanonicalSessionIdForAdapter,
   normalizeResumeParamsForAdapter, normalizeSessionParams, requiresCanonicalSessionIds,
   truncateDisplayId, type createHeartbeatRunState, type getAdapterSessionCodec,
 } from "./run-state.js";
@@ -191,7 +191,7 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
     const canRefresh = typeof capability === "function" ? capability(runtimeConfig) : capability === true;
     if (!canRefresh) context.forceFreshSession = true;
   }
-  const wakeSessionResetReason = describeSessionResetReason(context);
+  const runSessionResetReason = describeSessionResetReasonForRun(agent, context);
   const sessionConfigFreshness = resolveTaskSessionConfigFreshness({
     hasTaskSession: taskSession != null,
     configuredModel,
@@ -199,12 +199,12 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
       taskSession?.sessionParamsJson ?? taskSessionDecodedParams,
     configMetadata: sessionConfigMetadata,
     compatibleConfigMetadata,
-    wakeResetReason: wakeSessionResetReason,
+    runResetReason: runSessionResetReason,
     preserveLegacySessionWithoutConfigMetadata:
       acceptedPlanContinuationWake && !acceptedPlanWakeRoutingDecision && !agentIdentity,
   });
   const resetTaskSession =
-    context.workspaceSelectionChanged === true || shouldResetTaskSessionForWake(context) || sessionConfigFreshness.reset
+    context.workspaceSelectionChanged === true || shouldResetTaskSessionForRun(agent, context) || sessionConfigFreshness.reset
     || await runContentDeleted(db, agent.companyId, taskSession?.lastRunId);
   const sessionResetReason =
     sessionConfigFreshness.reasons.join("; ") || null;

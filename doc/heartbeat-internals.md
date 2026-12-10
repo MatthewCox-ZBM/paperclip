@@ -238,6 +238,13 @@ and project row timestamps do not reset a session. This includes the first
 project-owned directory binding. Changes to effective execution configuration
 still require a fresh session.
 
+An agent with `runtimeConfig.heartbeat.freshSessionEachRun: true` starts a fresh
+session on every run, whatever the wake: `shouldResetTaskSessionForRun` in
+`run-state.ts` adds that setting to the wake-based `shouldResetTaskSessionForWake`,
+and `describeSessionResetReasonForRun` puts it in the run's session reset reasons.
+Turns inside one run still share one session. The fresh run gets the bounded task
+history from `native-session-handoff.ts`, as any fresh session does.
+
 Run-log formatting is in `server/src/services/heartbeat/run-log.ts`. It bounds
 stored event payloads, redacts and shortens log chunks, and caps stdout/stderr
 excerpts. `run-output.ts` owns per-attempt log handles, current-user redaction,

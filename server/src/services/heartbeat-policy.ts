@@ -30,3 +30,12 @@ export function isHeartbeatWakeOnDemandEnabled(
     true,
   );
 }
+
+/** Whether every run of this agent starts a new provider session instead of resuming its task's stored session. */
+export function startsFreshSessionEachRun(
+  agent: Pick<typeof agents.$inferSelect, "runtimeConfig">,
+) {
+  const runtimeConfig = parseObject(agent.runtimeConfig);
+  const heartbeat = parseObject(runtimeConfig.heartbeat);
+  return asBoolean(heartbeat.freshSessionEachRun, false);
+}

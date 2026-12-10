@@ -58,6 +58,7 @@ import {
 import { isUuidLike } from "@paperclipai/shared";
 import { HEARTBEAT_RUN_LIST_DEFAULT_LIMIT, HEARTBEAT_RUN_LIST_MAX_LIMIT } from "@paperclipai/shared";
 import { isUnsafeSessionWorkspaceCwd } from "../session-workspace-cwd.js";
+import { startsFreshSessionEachRun } from "../heartbeat-policy.js";
 import { RUN_CONTENT_DELETED_MARKER } from "../tool-access/connections/run-session-reset.js";
 import { presentStorageFailureMessage } from "../../storage/storage-unavailable.js";
 
@@ -870,6 +871,28 @@ export function describeSessionResetReason(
   return null;
 }
 
+/** Whether this agent's run for this wake starts a new task session: the agent's freshSessionEachRun setting, or the wake itself. */
+export function shouldResetTaskSessionForRun(
+  agent: Pick<typeof agents.$inferSelect, "runtimeConfig">,
+  contextSnapshot: Record<string, unknown> | null | undefined,
+) {
+  return startsFreshSessionEachRun(agent) || shouldResetTaskSessionForWake(contextSnapshot);
+}
+
+/** The run log's reason for shouldResetTaskSessionForRun's reset, or null when the run may resume its task session. */
+export function describeSessionResetReasonForRun(
+  agent: Pick<typeof agents.$inferSelect, "runtimeConfig">,
+  contextSnapshot: Record<string, unknown> | null | undefined,
+) {
+  const reasons = [
+    startsFreshSessionEachRun(agent)
+      ? "the agent starts a fresh session on every run (runtimeConfig.heartbeat.freshSessionEachRun)"
+      : null,
+    describeSessionResetReason(contextSnapshot),
+  ].filter((reason): reason is string => reason !== null);
+  return reasons.length > 0 ? reasons.join("; ") : null;
+}
+
 export function truncateDisplayId(value: string | null | undefined, max = 128) {
   if (!value) return null;
   return value.length > max ? value.slice(0, max) : value;
@@ -1573,7 +1596,7 @@ export function createHeartbeatRunState(db: Db) {
       )
     )
       return true;
-    if (shouldResetTaskSessionForWake(input.contextSnapshot)) return false;
+    if (shouldResetTaskSessionForRun(input.agent, input.contextSnapshot)) return false;
     if (!input.taskKey) return false;
 
     const codec = getAdapterSessionCodec(input.agent.adapterType);
