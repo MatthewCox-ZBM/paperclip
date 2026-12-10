@@ -53,6 +53,12 @@ export function registerCostCommands(program: Command): void {
   );
 
   addCompanyPostJson(cost, "event:create", "Record a cost event", "cost-events");
+  addCompanyPostJson(
+    cost,
+    "foundry:reclassify",
+    "Re-record agent run charges that reached Azure AI Foundry before its connection ({connectionId, from, to, reason, dryRun}; dryRun defaults to true)",
+    "accounting/foundry-reclassifications",
+  );
 
   const finance = program.command("finance").description("Finance event and summary operations");
   addCompanyPostJson(finance, "event:create", "Record a finance event", "finance-events");

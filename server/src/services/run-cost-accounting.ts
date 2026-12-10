@@ -27,6 +27,57 @@ const object = (value: unknown): Record<string, unknown> => value && typeof valu
 const text = (value: unknown) => typeof value === "string" && value.length > 0 ? value : null;
 const amount = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 
+/** The cost a run's usage reports, in USD: the cache-adjusted cost, then the exact cost, then the adapter's cost. */
+export function reportedRunCostUsd(usage: Record<string, unknown>): string | number | null {
+  return amount(usage.cacheAdjustedCostUsd) ?? text(usage.costUsdExact) ?? amount(usage.costUsd);
+}
+
+/** One cost event run cost accounting records for a run: its idempotency key, model, tokens and charge. */
+export interface RunCostCharge {
+  idempotencyKey: string;
+  model: string;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  units: bigint;
+}
+
+/**
+ * The cost events run cost accounting records for a run whose usage is charged `costUnits`. When the usage's per-model
+ * parts add up to its tokens and to `costUsd` and name each model once, the run is one `heartbeat:<run>:model:<index>`
+ * event per model: each model is charged its reported cost, capped by what is left, and the last model the remainder,
+ * so the events add up to `costUnits`. Otherwise the run is one `heartbeat:<run>:final` event for its whole usage.
+ */
+export function runCostCharges(runId: string, usage: Record<string, unknown>, costUsd: string | number | null, costUnits: bigint): RunCostCharge[] {
+  const parts = Array.isArray(usage.usageByModel) ? usage.usageByModel.map(object) : [];
+  const tokensMatch = ["inputTokens", "cachedInputTokens", "outputTokens"].every((key) =>
+    parts.reduce((sum, part) => sum + (amount(object(part.usage)[key]) ?? 0), 0) === (amount(usage[key]) ?? 0));
+  const costMatches = costUsd !== null && parts.reduce((sum, part) => sum + usdToUnits(amount(part.costUsd) ?? 0), 0n) === usdToUnits(costUsd);
+  const validParts = parts.length > 0 && tokensMatch && costMatches
+    && parts.every((part) => text(part.model) && amount(part.costUsd) !== null)
+    && new Set(parts.map((part) => part.model)).size === parts.length;
+  if (!validParts) {
+    return [{
+      idempotencyKey: `heartbeat:${runId}:final`, model: text(usage.model) ?? "unknown",
+      inputTokens: amount(usage.inputTokens) ?? 0, cachedInputTokens: amount(usage.cachedInputTokens) ?? 0,
+      outputTokens: amount(usage.outputTokens) ?? 0, units: costUnits,
+    }];
+  }
+  let allocated = 0n;
+  return parts.map((part, index) => {
+    const partUsage = object(part.usage);
+    const remainder = costUnits - allocated;
+    const reported = usdToUnits(amount(part.costUsd) ?? 0);
+    const units = index === parts.length - 1 ? remainder : reported < remainder ? reported : remainder;
+    allocated += units;
+    return {
+      idempotencyKey: `heartbeat:${runId}:model:${index}`, model: text(part.model)!,
+      inputTokens: amount(partUsage.inputTokens) ?? 0, cachedInputTokens: amount(partUsage.cachedInputTokens) ?? 0,
+      outputTokens: amount(partUsage.outputTokens) ?? 0, units,
+    };
+  });
+}
+
 /** The source/closed-provider identity is captured before filesystem reads and
  * checked again after run arbitration. A newly closed/replaced source retries
  * rather than acknowledging evidence from an earlier spool snapshot. */
@@ -354,7 +405,7 @@ export async function accountRunCost(db: Db, runId: string, hooks: BudgetService
         if (!linked) scope[key] = null;
       }
     }
-    const reportedCostUsd = amount(usage.cacheAdjustedCostUsd) ?? text(usage.costUsdExact) ?? amount(usage.costUsd);
+    const reportedCostUsd = reportedRunCostUsd(usage);
     // A later checkpoint can clear the raw cost fields while the live budget
     // projection keeps the price already observed. A receipt that will never
     // complete (lost, timed out, or a failed capture) settles at no less than
@@ -399,30 +450,13 @@ export async function accountRunCost(db: Db, runId: string, hooks: BudgetService
       inputTokens: amount(usage.inputTokens) ?? 0, cachedInputTokens: amount(usage.cachedInputTokens) ?? 0, outputTokens: amount(usage.outputTokens) ?? 0,
       costCents, occurredAt: run.finishedAt ?? run.createdAt,
     };
-    const parts = Array.isArray(usage.usageByModel) ? usage.usageByModel.map(object) : [];
-    const tokensMatch = ["inputTokens", "cachedInputTokens", "outputTokens"].every((key) =>
-      parts.reduce((sum, part) => sum + (amount(object(part.usage)[key]) ?? 0), 0) === (amount(usage[key]) ?? 0));
-    const costMatches = costUsd !== null && parts.reduce((sum, part) => sum + usdToUnits(amount(part.costUsd) ?? 0), 0n) === usdToUnits(costUsd);
-    const validParts = parts.length > 0 && tokensMatch && costMatches
-      && parts.every((part) => text(part.model) && amount(part.costUsd) !== null)
-      && new Set(parts.map((part) => part.model)).size === parts.length;
-    if (validParts) {
-      let allocated = 0n;
-      for (const [index, part] of parts.entries()) {
-        const partUsage = object(part.usage);
-        const remainder = costUnits - allocated;
-        const reported = usdToUnits(amount(part.costUsd) ?? 0);
-        const partUnits = billingType === "subscription_included" ? 0n : index === parts.length - 1 ? remainder : reported < remainder ? reported : remainder;
-        allocated += partUnits;
-        const partCents = unitsToCents(partUnits);
-        await createCostEventInTransaction(tx, run.companyId, {
-          ...receipt, idempotencyKey: `heartbeat:${run.id}:model:${index}`, model: text(part.model)!,
-          inputTokens: amount(partUsage.inputTokens) ?? 0, cachedInputTokens: amount(partUsage.cachedInputTokens) ?? 0,
-          outputTokens: amount(partUsage.outputTokens) ?? 0, costCents: partCents,
-        }, publications, undefined, { deferBudgetEvaluation: true });
-      }
-    } else {
-      await createCostEventInTransaction(tx, run.companyId, receipt, publications, undefined, { deferBudgetEvaluation: true });
+    // costUnits is already zero for subscription_included usage, so each model's charge is zero too.
+    for (const charge of runCostCharges(run.id, usage, costUsd, costUnits)) {
+      await createCostEventInTransaction(tx, run.companyId, {
+        ...receipt, idempotencyKey: charge.idempotencyKey, model: charge.model,
+        inputTokens: charge.inputTokens, cachedInputTokens: charge.cachedInputTokens, outputTokens: charge.outputTokens,
+        costCents: unitsToCents(charge.units),
+      }, publications, undefined, { deferBudgetEvaluation: true });
     }
     await queueBudgetEvaluation(tx, { companyId: run.companyId, agentId: run.agentId, projectId: text(scope.projectId) });
     // Late usage reported by a later run can arrive before this charge posts.

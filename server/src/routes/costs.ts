@@ -1,11 +1,11 @@
 import { importProviderDailyCosts } from "../services/provider-billing-import.js";
-import { importAzureFoundryDailyCosts } from "../services/azure-foundry-costs.js";
+import { importAzureFoundryDailyCosts, reclassifyFoundryRunCosts } from "../services/azure-foundry-costs.js";
 import { subscriptionPriceSchema, mergeSubscriptionsSchema } from "@paperclipai/shared";
 import { subscriptionService } from "../services/subscriptions.js";
 import { subscriptionCostReport } from "../services/subscription-report.js";
 import { refreshCompanySubscriptions } from "../services/subscription-refresh.js";
 import { canManageAiConnections } from "./ai-connections.js";
-import { importProviderCostsSchema, type ImportProviderCosts } from "@paperclipai/shared";
+import { importProviderCostsSchema, reclassifyFoundryCostsSchema, type ImportProviderCosts, type ReclassifyFoundryCosts } from "@paperclipai/shared";
 import { accountingIntegrityService } from "../services/accounting-integrity.js";
 import { costDataQualityReport } from "../services/cost-data-quality.js";
 import { billingReconciliationService } from "../services/billing-reconciliation.js";
@@ -445,19 +445,22 @@ export function costRoutes(
   router.use("/companies/:companyId/accounting", (req, _res, next) => {
     assertCompanyAccess(req, req.params.companyId as string); assertBoard(req); next();
   });
-  router.post("/companies/:companyId/accounting/provider-costs/import", (req, _res, next) => {
-    // Unlike ledger inspection, this operation discloses a stored credential
-    // to a provider, or (for Azure AI Foundry) reads Azure billing with the
-    // Paperclip host's Azure CLI sign-in. Ordinary company membership does
-    // not authorize either.
-    const companyId = req.params.companyId as string;
+  /** Only the local board, an instance admin, or the company's active owners and admins pass; ordinary members don't. */
+  function assertCompanyAdmin(req: Parameters<typeof assertCompanyAccess>[0], companyId: string, message: string) {
     assertCompanyAccess(req, companyId);
     assertBoard(req);
     const membership = req.actor.memberships?.find((item) => item.companyId === companyId);
     if (req.actor.source !== "local_implicit" && !req.actor.isInstanceAdmin
       && !(membership?.status === "active" && ["owner", "admin"].includes(String(membership.membershipRole)))) {
-      throw forbidden("Company admin access required to import provider billing.");
+      throw forbidden(message);
     }
+  }
+  router.post("/companies/:companyId/accounting/provider-costs/import", (req, _res, next) => {
+    // Unlike ledger inspection, this operation discloses a stored credential
+    // to a provider, or (for Azure AI Foundry) reads Azure billing with the
+    // Paperclip host's Azure CLI sign-in. Ordinary company membership does
+    // not authorize either.
+    assertCompanyAdmin(req, req.params.companyId as string, "Company admin access required to import provider billing.");
     next();
   }, validate(importProviderCostsSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
@@ -472,6 +475,14 @@ export function costRoutes(
       : await importProviderDailyCosts(db, companyId, input, actorId);
     res.json(result);
   });
+
+  router.post("/companies/:companyId/accounting/foundry-reclassifications", (req, _res, next) => {
+    // Re-records many charges at once under another biller, so ordinary
+    // company membership does not authorize it, as for a provider cost import.
+    assertCompanyAdmin(req, req.params.companyId as string, "Company admin access required to reclassify Foundry charges.");
+    next();
+  }, validate(reclassifyFoundryCostsSchema), async (req, res) =>
+    res.json(await reclassifyFoundryRunCosts(db, req.params.companyId as string, req.body as ReclassifyFoundryCosts, getActorInfo(req).actorId)));
 
   router.get("/companies/:companyId/accounting/health", async (req, res) => res.json(await integrity.health(req.params.companyId as string)));
   router.get("/companies/:companyId/accounting/inspect", async (req, res) => res.json(await integrity.inspect(req.params.companyId as string)));
