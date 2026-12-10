@@ -102,6 +102,7 @@ import {
 import { prepareCompatibleClaudeCommand } from "./sandbox-cli-version.js";
 import { resolveClaudeDesiredSkillNames } from "./skills.js";
 import { isBedrockModelId } from "./models.js";
+import { claudeEnvCloudRoute, resolveEnvBillingIdentity } from "./billing-identity.js";
 import { prepareClaudePromptBundle } from "./prompt-cache.js";
 import { buildClaudeExecutionPermissionArgs, claudeSandboxPermissionEnv } from "./permissions.js";
 import { resolveClaudeModel, SANDBOX_INSTALL_COMMAND } from "../index.js";
@@ -162,22 +163,9 @@ function buildLoginResult(input: {
   };
 }
 
-function hasNonEmptyEnvValue(env: Record<string, string>, key: string): boolean {
-  const raw = env[key];
-  return typeof raw === "string" && raw.trim().length > 0;
-}
-
-function isBedrockAuth(env: Record<string, string>): boolean {
-  return (
-    env.CLAUDE_CODE_USE_BEDROCK === "1" ||
-    env.CLAUDE_CODE_USE_BEDROCK === "true" ||
-    hasNonEmptyEnvValue(env, "ANTHROPIC_BEDROCK_BASE_URL")
-  );
-}
-
-function resolveClaudeBillingType(env: Record<string, string>): "api" | "subscription" | "metered_api" {
-  if (isBedrockAuth(env)) return "metered_api";
-  return hasNonEmptyEnvValue(env, "ANTHROPIC_API_KEY") ? "api" : "subscription";
+/** Reads a variable from a run's env as the billing and routing rules expect: trimmed, or "" when unset. */
+function envReader(env: Record<string, string>): (key: string) => string {
+  return (key) => (typeof env[key] === "string" ? env[key].trim() : "");
 }
 
 async function buildClaudeRuntimeConfig(input: ClaudeExecutionInput): Promise<ClaudeRuntimeConfig> {
@@ -512,11 +500,13 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   );
   const modelEnv = executionTargetIsRemote ? env : effectiveEnv;
   const model = resolveClaudeModel(config.model, modelEnv);
-  // A managed Bedrock or Azure AI Foundry route bills through that cloud; a Foundry run's env alone reads as a
-  // subscription, since Paperclip's Foundry proxy holds the credential.
+  // A managed Bedrock or Azure AI Foundry route bills through that cloud, whatever the run's env says, since
+  // Paperclip's proxy holds the credential. Without one, the env decides: Claude Code's own Bedrock or Foundry switch
+  // bills metered usage to that cloud, as an API key does to Anthropic.
   const routedBiller = aiRoutingBiller(config.managedAiRouting);
-  const billingType = routedBiller ? "metered_api" : resolveClaudeBillingType(effectiveEnv);
-  const claudeBiller = routedBiller ?? (isBedrockAuth(effectiveEnv) ? "aws_bedrock" : "anthropic");
+  const envBilling = resolveEnvBillingIdentity(envReader(effectiveEnv));
+  const billingType = routedBiller ? "metered_api" : envBilling.billingType;
+  const claudeBiller = routedBiller ?? envBilling.biller;
   const claudeSkillEntries = await readPaperclipRuntimeSkillEntries(config, __moduleDir);
   const desiredSkillNames = new Set(resolveClaudeDesiredSkillNames(config, claudeSkillEntries));
   // Keep per-run working-copy paths out of the content-addressed system prompt.
@@ -881,7 +871,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       context,
     };
     const passesConfiguredModel = Boolean(
-      model && (!isBedrockAuth(modelEnv) || isBedrockModelId(model)),
+      model && (claudeEnvCloudRoute(envReader(modelEnv)) !== "bedrock" || isBedrockModelId(model)),
     );
 
     const buildClaudeArgs = (
