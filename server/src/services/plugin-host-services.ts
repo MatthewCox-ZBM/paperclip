@@ -974,6 +974,28 @@ export function buildHostServices(
   const activeSubscriptions = new Set<{ unsubscribe: () => void; timer: ReturnType<typeof setTimeout> }>();
   let disposed = false;
 
+  /**
+   * The adapter's session id an ended run left (`sessionIdAfter`) and the
+   * folder Paperclip ran it in (`contextSnapshot.paperclipWorkspace.cwd`). The
+   * run's terminal write saves `sessionIdAfter` before the status event that
+   * ends a plugin session's run is published.
+   */
+  const readEndedRunSession = async (runId: string) => {
+    const row = await db
+      .select({ sessionIdAfter: heartbeatRuns.sessionIdAfter, contextSnapshot: heartbeatRuns.contextSnapshot })
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, runId))
+      .then((rows) => rows[0] ?? null);
+    const workspace = row?.contextSnapshot?.paperclipWorkspace;
+    const cwd = typeof workspace === "object" && workspace !== null && !Array.isArray(workspace)
+      ? (workspace as Record<string, unknown>).cwd
+      : null;
+    return {
+      adapterSessionId: typeof row?.sessionIdAfter === "string" && row.sessionIdAfter.trim() ? row.sessionIdAfter : null,
+      workspaceCwd: typeof cwd === "string" && cwd.trim() ? cwd : null,
+    };
+  };
+
   const ensureCompanyId = (companyId?: string) => {
     if (!companyId) throw new Error("companyId is required for this operation");
     return companyId;
@@ -3672,12 +3694,20 @@ export function buildHostServices(
             if (!active) return;
             cleanup();
             try {
-              notifyWorker("agents.sessions.event", { sessionId: params.sessionId, runId: run.id,
+              notifyWorker("agents.sessions.event", { sessionId: params.sessionId, companyId, runId: run.id,
                 seq: 0, eventType: "error", stream: "system", message: "Run event delivery unavailable",
                 payload: { reason: "delivery_unavailable" } });
             } catch (err) {
               logger.warn({ err, pluginId, runId: run.id }, "plugin session delivery unavailable");
             }
+          };
+          const notifyRunEnd = async (event: Record<string, unknown>) => {
+            const ended = await readEndedRunSession(run.id).catch((err: unknown) => {
+              logger.warn({ err, pluginId, runId: run.id }, "plugin session could not read the ended run's session");
+              return { adapterSessionId: null, workspaceCwd: null };
+            });
+            if (disposed) return;
+            notifyWorker("agents.sessions.event", { ...event, ...ended });
           };
           const delivery = createLiveEventDelivery({
             socket: {
@@ -3688,6 +3718,7 @@ export function buildHostServices(
                 if (event.type === "heartbeat.run.log" || event.type === "heartbeat.run.event") {
                   notifyWorker("agents.sessions.event", {
                     sessionId: params.sessionId,
+                    companyId,
                     runId: run.id,
                     seq: (payload.seq as number) ?? 0,
                     eventType: "chunk",
@@ -3698,8 +3729,10 @@ export function buildHostServices(
                 } else if (event.type === "heartbeat.run.status") {
                   const status = payload.status as string;
                   if (TERMINAL_STATUSES.has(status)) {
-                    notifyWorker("agents.sessions.event", {
+                    cleanup();
+                    void notifyRunEnd({
                       sessionId: params.sessionId,
+                      companyId,
                       runId: run.id,
                       seq: 0,
                       eventType: status === "succeeded" ? "done" : "error",
@@ -3708,11 +3741,13 @@ export function buildHostServices(
                         ? (typeof payload.finalText === "string" ? payload.finalText : null)
                         : `Run ${status}`,
                       payload: payload,
+                    }).catch((err: unknown) => {
+                      logger.warn({ err, pluginId, runId: run.id }, "plugin session run-end delivery failed");
                     });
-                    cleanup();
                   } else {
                     notifyWorker("agents.sessions.event", {
                       sessionId: params.sessionId,
+                      companyId,
                       runId: run.id,
                       seq: 0,
                       eventType: "status",
