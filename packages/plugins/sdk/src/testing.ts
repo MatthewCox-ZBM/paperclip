@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createIssueThreadInteractionSchema, pluginOperationIssueOriginKind } from "@paperclipai/shared";
+import { createIssueThreadInteractionSchema, matchesLabelFilter, parseLabelFilterExpr, pluginOperationIssueOriginKind } from "@paperclipai/shared";
 import type {
   RunStartupStage,
   PaperclipPluginManifestV1,
@@ -1692,6 +1692,13 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         }
         if (input?.originId) out = out.filter((issue) => issue.originId === input.originId);
         if (input?.status) out = out.filter((issue) => issue.status === input.status);
+        if (input?.kvLabel !== undefined) {
+          if (input.kvLabel.length === 0) throw new Error("kvLabel must provide at least one filter expression");
+          const filters = input.kvLabel.map((expr) => parseLabelFilterExpr(expr));
+          out = out.filter((issue) =>
+            filters.every((filter) => matchesLabelFilter(issue.kvLabels ?? {}, issue.labels?.map((label) => label.name), filter)),
+          );
+        }
         if (input?.offset) out = out.slice(input.offset);
         if (input?.limit) out = out.slice(0, input.limit);
         return out;

@@ -1616,6 +1616,12 @@ export interface PluginIssuesClient {
     originId?: string;
     status?: Issue["status"];
     includePluginOperations?: boolean;
+    /**
+     * Key/value label filters in the syntax of the REST issue list's `kvLabel`
+     * query: `key` (the issue has the label), `key=value`, or `key=a|b` (the
+     * label holds one of the values). An issue must match every expression.
+     */
+    kvLabel?: string[];
     limit?: number;
     offset?: number;
   }): Promise<Issue[]>;
