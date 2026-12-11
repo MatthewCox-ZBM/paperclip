@@ -118,6 +118,8 @@ import {
 } from "@paperclipai/db";
 import {
   addIssueCommentSchema,
+  updateIssueCommentKvLabelsSchema,
+  type UpdateIssueCommentKvLabels,
   addIssueSwarmCommentSchema,
   acceptIssueThreadInteractionSchema,
   resolveConfirmationFromCommentSchema,
@@ -19954,6 +19956,84 @@ export function issueRoutes(
       await runRedactions.redactForIssue(issue.companyId, issue.id, marked),
     );
   });
+
+  router.patch(
+    "/issues/:id/comments/:commentId",
+    validate(updateIssueCommentKvLabelsSchema),
+    async (req, res) => {
+      const id = req.params.id as string;
+      const commentId = req.params.commentId as string;
+      const issue = await getAccessibleResource(
+        req,
+        res,
+        svc.getById(id),
+        "Issue not found",
+      );
+      if (!issue) return;
+      if (!(await assertAgentIssueMutationAllowed(req, res, issue))) return;
+
+      const comment = await svc.getComment(commentId);
+      if (!comment || comment.issueId !== issue.id) {
+        res.status(404).json({ error: "Comment not found" });
+        return;
+      }
+
+      const actor = getActorInfo(req);
+      const actorOwnsComment =
+        actor.actorType === "agent"
+          ? comment.authorAgentId === actor.agentId
+          : comment.authorUserId === actor.actorId;
+      if (!actorOwnsComment && req.actor.type !== "board") {
+        res.status(403).json({
+          error: "Only the comment's author or a board user can change its labels",
+        });
+        return;
+      }
+      if (comment.deletedAt) {
+        res.status(409).json({ error: "A deleted comment's labels can't change" });
+        return;
+      }
+
+      const { kvLabels: patch } = req.body as UpdateIssueCommentKvLabels;
+      const result = await svc.updateCommentKvLabels(commentId, patch);
+      if (!result) {
+        res.status(404).json({ error: "Comment not found" });
+        return;
+      }
+      const changes = Object.fromEntries(
+        Object.keys(patch)
+          .filter((key) => (result.previous[key] ?? null) !== (result.next[key] ?? null))
+          .map((key) => [key, { from: result.previous[key] ?? null, to: result.next[key] ?? null }]),
+      );
+      if (Object.keys(changes).length > 0) {
+        await logActivity(db, {
+          companyId: issue.companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          agentId: actor.agentId,
+          runId: actor.runId,
+          agentApiKeyId: actor.agentApiKeyId,
+          action: "issue.comment_labels_updated",
+          entityType: "issue",
+          entityId: issue.id,
+          details: {
+            commentId,
+            identifier: issue.identifier,
+            issueTitle: issue.title,
+            kvLabels: changes,
+          },
+        });
+      }
+
+      const updated = await svc.getComment(commentId);
+      if (!updated) {
+        res.status(404).json({ error: "Comment not found" });
+        return;
+      }
+      const [marked] = await withAntigravitySwarmMarkers(db, issue.companyId, issue.id, [updated]);
+      res.json(await runRedactions.redactForIssue(issue.companyId, issue.id, marked));
+    },
+  );
 
   router.delete("/issues/:id/comments/:commentId", async (req, res) => {
     const id = req.params.id as string;

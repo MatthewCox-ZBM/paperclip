@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  agreementOutcome,
   analysisFailureText,
   detailPath,
   exchangeNewestFirst,
@@ -15,6 +16,7 @@ import {
   stepLabel,
   streamEventConcernsRecord,
 } from "../src/ui/presentation.js";
+import { ABOUTS, PARTIES, type About, type Party } from "../src/contract.js";
 import { exchangeEntries, holderRecords, type RecordRow } from "../src/records.js";
 import { agreementComments, agreementIssue, auditIssue, comment, decisionComments, decisionIssue, issue } from "./fixtures.js";
 
@@ -64,8 +66,27 @@ describe("outcome", () => {
     const flagged = holderRecords(issue({ id: "a", kvLabels: { "arbitration.kind": "audit", "arbitration.state": "ruled", "arbitration.flagged": "2" } }), null)[0];
     expect(outcome(flagged)).toEqual({ label: "Flagged 2", status: "warning" });
     const rows = holderRecords(agreementIssue, agreementComments);
-    expect(outcome(rows[0]).label).toBe("Agreed with the reviewer (finding)");
-    expect(outcome(rows[1]).label).toBe("Agreed with another agent");
+    expect(outcome(rows[0])).toEqual({ label: "Reviewer's finding", status: "info" });
+    expect(outcome(rows[1])).toEqual({ label: "Not labelled", status: "info" });
+  });
+
+  it("names an agreement by who raised the point and what it was, without repeating the kind", () => {
+    const cases: Array<[Party | null, About | null, string]> = [
+      ["reviewer", "finding", "Reviewer's finding"],
+      ["reviewer", "question", "Reviewer's question"],
+      ["reviewer", "escalation", "Reviewer's escalation"],
+      ["builder", "finding", "Builder's finding"],
+      ["builder", "question", "Builder's question"],
+      ["builder", "escalation", "Builder's escalation"],
+      ["reviewer", null, "Reviewer"],
+      ["builder", null, "Builder"],
+      [null, "finding", "Finding"],
+      [null, "question", "Question"],
+      [null, "escalation", "Escalation"],
+      [null, null, "Not labelled"],
+    ];
+    expect(cases.map(([party, about]) => agreementOutcome(party, about))).toEqual(cases.map(([, , label]) => label));
+    expect(cases.length).toBe((PARTIES.length + 1) * (ABOUTS.length + 1));
   });
 });
 

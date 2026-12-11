@@ -14065,6 +14065,21 @@ export function issueService(db: Db) {
       );
     },
 
+    updateCommentKvLabels: async (commentId: string, patch: Record<string, string | null>) =>
+      db.transaction(async (tx) => {
+        const current = await tx
+          .select({ kvLabels: issueComments.kvLabels })
+          .from(issueComments)
+          .where(eq(issueComments.id, commentId))
+          .for("update")
+          .then((rows) => rows[0] ?? null);
+        if (!current) return null;
+        const previous = current.kvLabels ?? {};
+        const next = mergeIssueKvLabelsOrThrow(previous, patch);
+        await tx.update(issueComments).set({ kvLabels: next }).where(eq(issueComments.id, commentId));
+        return { previous, next };
+      }),
+
     removeComment: async (commentId: string, actorAgentId?: string | null) => {
       const currentUserRedactionOptions = {
         enabled: (await instanceSettings.getGeneral()).censorUsernameInLogs,

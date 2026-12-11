@@ -18,7 +18,7 @@ export const ANALYST_ENGINE = "cli";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.6.1",
+  version: "0.6.2",
   displayName: "Arbitration",
   description: "Lists the decisions your agents made, per project, from the Arbitration labels your team's tooling writes on issues, shows each decision's full exchange, records your review of it (approved or flagged, with an optional note), and has its own analyst agent post a synopsis of a decision on the decision's issue without waking any agent: on request, or automatically when a decision reaches a state you review, if you switch Automatic Analysis on.",
   author: "Paperclip contributors",
