@@ -1305,6 +1305,12 @@ export const addIssueCommentSchema = z.object({
 
 export type AddIssueComment = z.infer<typeof addIssueCommentSchema>;
 
+export const updateIssueCommentKvLabelsSchema = z.object({
+  kvLabels: issueKvLabelsPatchSchema,
+}).strict();
+
+export type UpdateIssueCommentKvLabels = z.infer<typeof updateIssueCommentKvLabelsSchema>;
+
 /**
  * A comment request that carries `nativeCommand: "swarm"`. Its body is the swarm's
  * request, and an empty one passes validation so the route answers every request

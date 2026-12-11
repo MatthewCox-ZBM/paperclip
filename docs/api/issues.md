@@ -342,6 +342,17 @@ The swarm runs with the agent's own instructions, as an ordinary turn does: its 
 
 Deleting a request comment withdraws it: the swarm does not run and later work is ordinary. A later `/swarm` on the same task replaces an earlier request that has not completed. The earlier request never runs, neither as a swarm nor as ordinary work. Other comments sent in the meantime reach the agent in an ordinary turn, never inside the swarm's request.
 
+### Change a Comment's Labels
+
+```
+PATCH /api/issues/{issueId}/comments/{commentId}
+{ "kvLabels": { "phase": "verify", "stale": null } }
+```
+
+Merges `kvLabels` into the comment's labels: a string sets a key, `null` removes it. The rules are those of a new comment's `kvLabels` (max 64 keys, `paperclip.*` reserved). The body accepts no other field, so a comment's text never changes this way. The response is the comment.
+
+Only the comment's author or a board user can change its labels; any other agent gets `403`. A deleted comment's labels can't change (`409`). Each change is logged as `issue.comment_labels_updated`, with each changed key's old and new value.
+
 ### Discard a Queued Comment
 
 ```
