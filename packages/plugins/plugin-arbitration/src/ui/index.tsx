@@ -15,8 +15,8 @@ import {
 import { CONVERSATION_ENDED, type AnalysisBadge, type AnalysisView } from "../analysis.js";
 import { ACTION_KEYS, DATA_KEYS, PAGE_ROUTE, analysisStreamChannel } from "../constants.js";
 import type { AnalysisQuestion, ConversationView } from "../questions.js";
-import { matchesKindFilter, type ExchangeEntry, type KindFilter } from "../records.js";
-import { matchesReviewFilter, type DecisionReview, type ReviewFilter, type ReviewVerdict } from "../reviews.js";
+import type { ExchangeEntry, KindFilter } from "../records.js";
+import type { DecisionReview, ReviewFilter, ReviewVerdict } from "../reviews.js";
 import type { AnalysisStreamEvent, ExchangeView, RecordsView, ReviewedRecord } from "../views.js";
 import {
   ANALYSIS_REFRESH_MS,
@@ -33,6 +33,8 @@ import {
   listPath,
   originLabel,
   outcome,
+  pageCount,
+  pageRange,
   pollWhileRunning,
   questionBlocker,
   questionFailureText,
@@ -56,12 +58,34 @@ function ErrorMessage({ message }: { message: string }) {
   return <div className="rounded-md border px-3 py-2 text-sm text-destructive">{message}</div>;
 }
 
+function Pager({ view, route }: { view: RecordsView; route: Route }) {
+  const navigation = useHostNavigation();
+  const pages = pageCount(view);
+  if (pages === 1) return null;
+  const step = (page: number, label: string) =>
+    page >= 1 && page <= pages ? (
+      <a className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50" {...navigation.linkProps(listPath({ ...route, page }))}>{label}</a>
+    ) : (
+      <span className="rounded-md border px-2 py-1 text-sm text-muted-foreground opacity-50" aria-disabled="true">{label}</span>
+    );
+  return (
+    <nav aria-label="Pages" className="flex items-center gap-2">
+      {step(view.page - 1, "Previous")}
+      <span className="text-sm text-muted-foreground">Page {view.page} of {pages}</span>
+      {step(view.page + 1, "Next")}
+    </nav>
+  );
+}
+
 function RecordsList({ route }: { route: Route }) {
   const navigation = useHostNavigation();
-  const { data, loading, error, refresh } = usePluginData<RecordsView>(DATA_KEYS.records, { project: route.project });
-  const rows = (data?.rows ?? []).filter(
-    (row) => matchesKindFilter(row, route.kind) && matchesReviewFilter(row.review.state, route.review),
-  );
+  const { data, loading, error, refresh } = usePluginData<RecordsView>(DATA_KEYS.records, {
+    project: route.project,
+    kind: route.kind,
+    review: route.review,
+    page: route.page,
+  });
+  const rows = data?.rows ?? [];
   const agentNames = new Map((data?.agents ?? []).map((agent) => [agent.id, agent.name]));
   return (
     <div className="space-y-4">
@@ -70,7 +94,7 @@ function RecordsList({ route }: { route: Route }) {
           aria-label="Project"
           className="rounded-md border bg-background px-2 py-1 text-sm"
           value={route.project}
-          onChange={(event) => navigation.navigate(listPath({ ...route, project: event.target.value }))}
+          onChange={(event) => navigation.navigate(listPath({ ...route, project: event.target.value, page: 1 }))}
         >
           <option value="all">All projects ({data?.total ?? "…"})</option>
           {(data?.projects ?? []).map((project) => (
@@ -82,7 +106,7 @@ function RecordsList({ route }: { route: Route }) {
           aria-label="Kind"
           className="rounded-md border bg-background px-2 py-1 text-sm"
           value={route.kind}
-          onChange={(event) => navigation.navigate(listPath({ ...route, kind: event.target.value as KindFilter }))}
+          onChange={(event) => navigation.navigate(listPath({ ...route, kind: event.target.value as KindFilter, page: 1 }))}
         >
           <option value="all">All kinds</option>
           <option value="decision">Decisions</option>
@@ -93,7 +117,7 @@ function RecordsList({ route }: { route: Route }) {
           aria-label="Review"
           className="rounded-md border bg-background px-2 py-1 text-sm"
           value={route.review}
-          onChange={(event) => navigation.navigate(listPath({ ...route, review: event.target.value as ReviewFilter }))}
+          onChange={(event) => navigation.navigate(listPath({ ...route, review: event.target.value as ReviewFilter, page: 1 }))}
         >
           <option value="all">All reviews</option>
           <option value="pending">Not reviewed or changed</option>
@@ -103,7 +127,7 @@ function RecordsList({ route }: { route: Route }) {
         <button type="button" className="rounded-md border px-2 py-1 text-sm hover:bg-accent/50" onClick={() => refresh()}>
           Refresh
         </button>
-        <span className="text-sm text-muted-foreground">{data ? `${rows.length} shown` : ""}</span>
+        <span className="text-sm text-muted-foreground">{data ? pageRange(data) : ""}</span>
       </div>
       {error ? <ErrorMessage message={error.message} /> : null}
       {loading && !data ? <Message>Loading…</Message> : null}
@@ -148,6 +172,7 @@ function RecordsList({ route }: { route: Route }) {
           </div>
         </div>
       ) : null}
+      {data ? <Pager view={data} route={route} /> : null}
     </div>
   );
 }

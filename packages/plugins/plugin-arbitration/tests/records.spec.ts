@@ -1,15 +1,20 @@
 import { describe, expect, it } from "vitest";
+import { parseLabelFilterExpr } from "@paperclipai/shared";
 import {
   KIND_FILTERS,
+  RECORD_ISSUE_FILTER,
   RECORD_STATES,
+  RECORDS_PAGE_SIZE,
   agentSummaries,
   exchangeEntries,
   holderRecords,
   matchesKindFilter,
   matchesProject,
+  pageOf,
   recordKind,
   sortRows,
 } from "../src/records.js";
+import { RECORD_KINDS } from "../src/contract.js";
 import {
   ARBITER,
   COORDINATOR,
@@ -98,6 +103,30 @@ describe("matchesProject and sortRows", () => {
 
   it("sorts newest activity first, rows with no time last", () => {
     expect(sortRows(rows).map((row) => row.id)).toEqual(["d1", "a1", "i1:bbbbbbbb", "i1:aaaaaaaa", "i1:cccccccc"]);
+  });
+});
+
+describe("RECORD_ISSUE_FILTER", () => {
+  it("lists the issues whose kind label names a record kind, in the host's filter syntax", () => {
+    expect(RECORD_ISSUE_FILTER).toBe("arbitration.kind=decision|audit|agreement");
+    expect(parseLabelFilterExpr(RECORD_ISSUE_FILTER)).toEqual({ kind: "in", key: "arbitration.kind", values: [...RECORD_KINDS] });
+  });
+});
+
+describe("pageOf", () => {
+  const rows = Array.from({ length: 120 }, (_, index) => index);
+
+  it("gives a page of rows counted from 1", () => {
+    expect(RECORDS_PAGE_SIZE).toBe(50);
+    expect(pageOf(rows, 1)).toEqual({ rows: rows.slice(0, 50), page: 1 });
+    expect(pageOf(rows, 3)).toEqual({ rows: rows.slice(100, 120), page: 3 });
+  });
+
+  it("gives the last page for a page past it, and page 1 of nothing", () => {
+    expect(pageOf(rows, 9)).toEqual({ rows: rows.slice(100, 120), page: 3 });
+    expect(pageOf(rows, 0).page).toBe(1);
+    expect(pageOf([], 4)).toEqual({ rows: [], page: 1 });
+    expect(pageOf(rows.slice(0, 50), 2)).toEqual({ rows: rows.slice(0, 50), page: 1 });
   });
 });
 

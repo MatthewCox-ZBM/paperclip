@@ -9,6 +9,8 @@ import {
   listPath,
   originLabel,
   outcome,
+  pageCount,
+  pageRange,
   pollWhileRunning,
   readRoute,
   reviewBadge,
@@ -26,7 +28,7 @@ function decision(labels: Record<string, string>): RecordRow {
 
 describe("readRoute, listPath and detailPath", () => {
   it("reads the list and its filters", () => {
-    expect(readRoute("/HLA/arbitration", "?project=none&kind=audit&review=approved")).toEqual({ issueId: null, comment: null, project: "none", kind: "audit", review: "approved" });
+    expect(readRoute("/HLA/arbitration", "?project=none&kind=audit&review=approved")).toEqual({ issueId: null, comment: null, project: "none", kind: "audit", review: "approved", page: 1 });
     expect(readRoute("/HLA/arbitration", "?kind=bogus&review=bogus")).toMatchObject({ project: "all", kind: "all", review: "pending" });
   });
 
@@ -35,6 +37,16 @@ describe("readRoute, listPath and detailPath", () => {
     expect(listPath({ project: "all", kind: "all", review: "pending" })).toBe("/arbitration");
     expect(listPath({ project: "all", kind: "all", review: "all" })).toBe("/arbitration?review=all");
     expect(readRoute("/HLA/arbitration", "?review=all")).toMatchObject({ review: "all" });
+  });
+
+  it("reads the list's page, and leaves page 1 out of the address", () => {
+    expect(readRoute("/HLA/arbitration", "?page=3")).toMatchObject({ page: 3 });
+    for (const bad of ["0", "-1", "2.5", "x", ""]) expect(readRoute("/HLA/arbitration", `?page=${bad}`)).toMatchObject({ page: 1 });
+    expect(listPath({ project: "all", kind: "all", review: "pending", page: 1 })).toBe("/arbitration");
+    expect(listPath({ project: "p", kind: "all", review: "pending", page: 3 })).toBe("/arbitration?project=p&page=3");
+    const route = readRoute("/HLA/arbitration", "?kind=decision&page=2");
+    expect(detailPath(holderRecords(decisionIssue, null)[0], route)).toBe("/arbitration/d1?kind=decision&page=2");
+    expect(listPath({ ...route, kind: "audit", page: 1 })).toBe("/arbitration?kind=audit");
   });
 
   it("reads a record and an agreement's comment", () => {
@@ -49,6 +61,21 @@ describe("readRoute, listPath and detailPath", () => {
     const [row] = holderRecords(agreementIssue, agreementComments);
     expect(detailPath(row, route)).toBe("/arbitration/i1/aaaaaaaa?project=p&kind=agreement&review=flagged");
     expect(detailPath(holderRecords(decisionIssue, null)[0], readRoute("/HLA/arbitration", ""))).toBe("/arbitration/d1");
+  });
+});
+
+describe("pageRange and pageCount", () => {
+  const view = (page: number, shown: number, matches: number) => ({ page, pageSize: 50, matches, rows: Array.from({ length: shown }) as never[] });
+
+  it("names the rows a page shows out of the matching records", () => {
+    expect(pageRange(view(1, 50, 120))).toBe("1–50 of 120");
+    expect(pageRange(view(2, 50, 120))).toBe("51–100 of 120");
+    expect(pageRange(view(3, 20, 120))).toBe("101–120 of 120");
+    expect(pageRange(view(1, 0, 0))).toBe("None shown");
+  });
+
+  it("counts at least one page", () => {
+    expect([0, 1, 50, 51, 120].map((matches) => pageCount({ pageSize: 50, matches }))).toEqual([1, 1, 1, 2, 3]);
   });
 });
 

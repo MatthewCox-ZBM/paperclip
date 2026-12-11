@@ -61,10 +61,15 @@ carry none: the plugin shows them in the exchange without a step badge.
 
 ## What the plugin shows
 
-The **Arbitration** page (`/<company>/arbitration`, linked from the sidebar) lists every record in the company:
+The **Arbitration** page (`/<company>/arbitration`, linked from the sidebar) lists the company's records, newest
+first, 50 to a page:
 
 - a **project** filter: all projects, one project (by `arbitration.project`), or records with no project;
 - a **kind** filter: decisions, release audits, agreements;
+- a **review** filter (see **Reviews**);
+- **Previous** and **Next** links when the matching records fill more than one page, with the rows shown ("51–100 of
+  198"). The page is in the address (`?page=2`), so a record's **Back to all records** returns to it, and changing a
+  filter goes back to page 1;
 - per record: the holder issue, its kind, its outcome (for example "Decided: Option A", "Overruled (was Option A)",
   "Flagged 1, 3", "Reviewer's finding"), its subject items, the holder issue's status and the last
   activity.
@@ -292,12 +297,16 @@ The plugin reads issues and writes one kind of thing to them: the analysis comme
 - `agent.sessions.create`, `agent.sessions.send`, `agent.sessions.close`: the analyst's session, its runs (an
   analysis and each question) and **End conversation**;
 - `database.namespace.migrate`, `database.namespace.read`, `database.namespace.write`: the reviews and analyses
-  tables (`migrations/`), which may read the core `issues` table for their foreign keys;
+  tables (`migrations/`), which may read the core `issues` table for their foreign keys, and the list's read of the
+  core `issue_comments` table (`database.coreReadTables`, which needs no capability);
 - `activity.log.write`: one activity entry per review, per analysis, per answered question and per ended conversation;
 - `ui.page.register`, `ui.sidebar.register`: the page and its sidebar link.
 
-Each page load lists the company's issues (500 per call) and reads the comments of agreement holders, so the page
-always shows the current labels. Use **Refresh** to load them again.
+Each page load reads the current labels, so the page always shows them. Use **Refresh** to load them again. The worker
+lists only the issues whose `arbitration.kind` names a record kind (`ctx.issues.list` with `kvLabel`, 500 per call),
+then reads the agreement comments' ids, times and labels, without their bodies, in one SQL query on
+`public.issue_comments`. That query reads only the comments of the issues the list returned, so the host's issue privacy
+still applies. The worker applies the filters and the order itself and returns one page of rows to the page.
 
 ## Command line
 
@@ -356,6 +365,11 @@ question is refused with that reason instead of sending a message the server wou
 changes only the list's look (each row's **Issue status** shows as a tag) and adds no capability. 0.6.2 shortens an
 agreement's outcome to who raised the point and what it was ("Reviewer's question", "Builder's escalation"), since
 its kind already says it's an agreement, and "Not labelled" for a comment with neither label. It adds no capability.
+0.7.0 pages the list (50 records to a page) and adds no capability. The `records` data key takes the `kind`, `review`,
+`state` and `page` parameters, and returns one page with `matches`, `page` and `pageSize`. The manifest adds
+`issue_comments` to `database.coreReadTables`, for the agreement comments' read. The list's fast read needs a server
+whose plugin SDK's `ctx.issues.list` takes `kvLabel`. An older server ignores the filter and lists every issue, so the
+page shows the same records, only more slowly.
 
 ## Test
 

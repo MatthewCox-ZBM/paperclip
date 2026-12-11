@@ -13,10 +13,22 @@ export interface ReviewedRecord extends RecordRow {
   review: ReviewStatus;
 }
 
+/**
+ * The `records` data key's answer: one page of the records that match its
+ * `project`, `kind`, `review` and `state` filters, newest first.
+ */
 export interface RecordsView {
+  /** The page's rows: at most `pageSize`. */
   rows: ReviewedRecord[];
+  /** The records that match every filter, on all pages. */
+  matches: number;
+  /** The page shown, counted from 1. A requested page past the last gives the last. */
+  page: number;
+  pageSize: number;
+  /** Each project's record count, whatever the filters. */
   projects: ProjectOption[];
   noProjectCount: number;
+  /** Every record in the company, whatever the filters. */
   total: number;
   agents: AgentSummary[];
 }
