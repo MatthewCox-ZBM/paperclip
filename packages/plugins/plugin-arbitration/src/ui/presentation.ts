@@ -2,7 +2,7 @@ import type { StatusBadgeVariant } from "@paperclipai/plugin-sdk/ui";
 import type { AnalysisBadge, AnalysisOrigin, DecisionAnalysis } from "../analysis.js";
 import { QUESTION_MAX_LENGTH, type AnalysisQuestion } from "../questions.js";
 import { PAGE_ROUTE } from "../constants.js";
-import type { RecordKind } from "../contract.js";
+import type { About, Party, RecordKind } from "../contract.js";
 import { KIND_FILTERS, type ExchangeEntry, type KindFilter, type RecordRow, type RecordSnapshot } from "../records.js";
 import { PAGE_DEFAULT_REVIEW_FILTER, REVIEW_FILTERS, type ReviewFilter, type ReviewStatus } from "../reviews.js";
 import type { AnalysisStreamEvent } from "../views.js";
@@ -54,11 +54,19 @@ export function formatTime(value: string | null): string {
   return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+const PARTY_LABELS: Record<Party, string> = { reviewer: "Reviewer", builder: "Builder" };
+const ABOUT_LABELS: Record<About, string> = { finding: "Finding", question: "Question", escalation: "Escalation" };
+
+/** An agreement's Outcome: who raised the point and what it was, since the Kind column already says "Agreement". */
+export function agreementOutcome(party: Party | null, about: About | null): string {
+  if (party && about) return `${PARTY_LABELS[party]}'s ${about}`;
+  if (party) return PARTY_LABELS[party];
+  if (about) return ABOUT_LABELS[about];
+  return "Not labelled";
+}
+
 export function outcome(row: RecordRow): { label: string; status: StatusBadgeVariant } {
-  if (row.kind === "agreement") {
-    const who = row.party ? `the ${row.party}` : "another agent";
-    return { label: `Agreed with ${who}${row.about ? ` (${row.about})` : ""}`, status: "info" };
-  }
+  if (row.kind === "agreement") return { label: agreementOutcome(row.party, row.about), status: "info" };
   if (row.kind === "audit") {
     if (row.state !== "ruled") return { label: "Audit pending", status: "pending" };
     if (!row.flagged || row.flagged.length === 0) return { label: "Nothing flagged", status: "ok" };

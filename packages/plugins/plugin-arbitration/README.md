@@ -66,7 +66,7 @@ The **Arbitration** page (`/<company>/arbitration`, linked from the sidebar) lis
 - a **project** filter: all projects, one project (by `arbitration.project`), or records with no project;
 - a **kind** filter: decisions, release audits, agreements;
 - per record: the holder issue, its kind, its outcome (for example "Decided: Option A", "Overruled (was Option A)",
-  "Flagged 1, 3", "Agreed with the reviewer (finding)"), its subject items, the holder issue's status and the last
+  "Flagged 1, 3", "Reviewer's finding"), its subject items, the holder issue's status and the last
   activity.
 
 Select a record to see its exchange: every comment, newest first, then the holder issue's description last, each with
@@ -353,7 +353,9 @@ instructions, or the saved ones, at the plugin's start), and opens the page on *
 server whose plugin session messages may be 100,000 characters (`PLUGIN_SESSION_MESSAGE_MAX_CHARS`) and whose plugin
 SDK has `ctx.agents.managed.setInstructions`. On an older server the instructions write fails, so every analysis and
 question is refused with that reason instead of sending a message the server would cut at 12,000 characters. 0.6.1
-changes only the list's look (each row's **Issue status** shows as a tag) and adds no capability.
+changes only the list's look (each row's **Issue status** shows as a tag) and adds no capability. 0.6.2 shortens an
+agreement's outcome to who raised the point and what it was ("Reviewer's question", "Builder's escalation"), since
+its kind already says it's an agreement, and "Not labelled" for a comment with neither label. It adds no capability.
 
 ## Test
 

@@ -59,8 +59,8 @@ describe("the analyst agent and the settings form", () => {
     expect(manifest.capabilities).toContain("events.subscribe");
   });
 
-  it("is released as 0.6.1 with the same capabilities as 0.4.2, so the reload needs no approval", () => {
-    expect(manifest.version).toBe("0.6.1");
+  it("is released as 0.6.2 with the same capabilities as 0.4.2, so the reload needs no approval", () => {
+    expect(manifest.version).toBe("0.6.2");
     expect([...manifest.capabilities].sort()).toEqual([
       "activity.log.write", "agent.sessions.close", "agent.sessions.create", "agent.sessions.send", "agents.managed", "agents.read",
       "database.namespace.migrate", "database.namespace.read", "database.namespace.write", "events.subscribe", "issue.comments.create",
