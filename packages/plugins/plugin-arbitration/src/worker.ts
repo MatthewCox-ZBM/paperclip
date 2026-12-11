@@ -64,20 +64,26 @@ import {
   type QuestionFinish,
   type QuestionStore,
 } from "./questions.js";
+import { readAgreementComments } from "./agreement-comments.js";
 import {
   KIND_FILTERS,
+  RECORD_ISSUE_FILTER,
   RECORD_STATES,
+  RECORDS_PAGE_SIZE,
   agentSummaries,
   exchangeEntries,
   holderRecords,
   iso,
   matchesKindFilter,
   matchesProject,
+  pageOf,
   recordKind,
   recordSnapshot,
   sortRows,
+  type KindFilter,
   type ProjectFilter,
   type RecordRow,
+  type RecordState,
 } from "./records.js";
 import {
   REVIEW_ACTIVITY_ACTION,
@@ -89,6 +95,7 @@ import {
   reviewStatus,
   sqlReviewStore,
   type DecisionReview,
+  type ReviewFilter,
   type ReviewStore,
 } from "./reviews.js";
 import type {
@@ -246,22 +253,25 @@ async function saveKeptResults(ctx: PluginContext, companyId: string): Promise<v
   if (saves.size === 0) keptSaves.delete(companyId);
 }
 
-async function listAllIssues(ctx: PluginContext, companyId: string): Promise<Issue[]> {
+/** The issues holding a record, page by page: the host lists only the issues whose kind label names a record kind. */
+async function listRecordIssues(ctx: PluginContext, companyId: string): Promise<Issue[]> {
   const all: Issue[] = [];
   for (let offset = 0; ; offset += ISSUE_PAGE_SIZE) {
-    const page = await ctx.issues.list({ companyId, limit: ISSUE_PAGE_SIZE, offset });
+    const page = await ctx.issues.list({ companyId, kvLabel: [RECORD_ISSUE_FILTER], limit: ISSUE_PAGE_SIZE, offset });
     all.push(...page);
     if (page.length < ISSUE_PAGE_SIZE) return all;
   }
 }
 
+/**
+ * Every record in the company, newest first. The kind check stays after the
+ * list's label filter because a Paperclip server older than the filter
+ * ignores it and lists every issue.
+ */
 async function companyRecords(ctx: PluginContext, companyId: string): Promise<RecordRow[]> {
-  const holders = (await listAllIssues(ctx, companyId)).filter((issue) => recordKind(issue) !== null);
-  const rows: RecordRow[] = [];
-  for (const issue of holders) {
-    const comments = recordKind(issue) === "agreement" ? await ctx.issues.listComments(issue.id, companyId) : null;
-    rows.push(...holderRecords(issue, comments));
-  }
+  const holders = (await listRecordIssues(ctx, companyId)).filter((issue) => recordKind(issue) !== null);
+  const comments = await readAgreementComments(ctx.db, companyId, holders);
+  const rows = holders.flatMap((issue) => holderRecords(issue, recordKind(issue) === "agreement" ? comments.get(issue.id) ?? [] : null));
   return sortRows(rows);
 }
 
@@ -269,9 +279,45 @@ function withReview(row: RecordRow, reviews: readonly DecisionReview[]): Reviewe
   return { ...row, review: reviewStatus(row, reviews) };
 }
 
+/** The filters the `records` and `latest` data keys share: the Arbitration page's, and a record state. */
+interface RecordFilters {
+  project: ProjectFilter;
+  kind: KindFilter;
+  review: ReviewFilter;
+  state: RecordState | null;
+}
+
+function recordFilters(params: Record<string, unknown>): RecordFilters {
+  return {
+    project: parseProjectFilter(optionalString(params, "project")),
+    kind: choice(params, "kind", KIND_FILTERS) ?? "all",
+    review: choice(params, "review", REVIEW_FILTERS) ?? "all",
+    state: choice(params, "state", RECORD_STATES),
+  };
+}
+
+/** The records that match every filter, newest first, each with its review status. */
+function matchingRecords(rows: readonly RecordRow[], reviews: readonly DecisionReview[], filters: RecordFilters): ReviewedRecord[] {
+  const byRecord = groupReviews(reviews);
+  return rows
+    .filter((row) => matchesProject(row, filters.project) && matchesKindFilter(row, filters.kind) && (filters.state === null || row.state === filters.state))
+    .map((row) => withReview(row, byRecord.get(recordKey(row.issueId, row.commentPrefix)) ?? []))
+    .filter((row) => matchesReviewFilter(row.review.state, filters.review));
+}
+
+/** The `page` parameter: a whole number from 1, and 1 when it's absent. */
+export function parsePage(params: Record<string, unknown>): number {
+  const value = params.page;
+  if (value === undefined || value === null) return 1;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new Error("page must be a whole number from 1");
+  return value;
+}
+
+/** One page of the records that match the filters, with the counts the page's filters show. */
 async function loadRecords(ctx: PluginContext, stores: Stores, params: Record<string, unknown>): Promise<RecordsView> {
   const companyId = requiredString(params, "companyId");
-  const filter = parseProjectFilter(optionalString(params, "project"));
+  const filters = recordFilters(params);
+  const requestedPage = parsePage(params);
   await saveKeptResults(ctx, companyId);
   const [rows, projects, agents, reviews] = await Promise.all([
     companyRecords(ctx, companyId),
@@ -289,11 +335,13 @@ async function loadRecords(ctx: PluginContext, stores: Stores, params: Record<st
   for (const [id, count] of counts) {
     if (!options.some((option) => option.id === id)) options.push({ id, name: `Unknown project ${id.slice(0, 8)}`, count });
   }
-  const byRecord = groupReviews(reviews);
+  const matching = matchingRecords(rows, reviews, filters);
+  const shown = pageOf(matching, requestedPage);
   return {
-    rows: rows
-      .filter((row) => matchesProject(row, filter))
-      .map((row) => withReview(row, byRecord.get(recordKey(row.issueId, row.commentPrefix)) ?? [])),
+    rows: shown.rows,
+    matches: matching.length,
+    page: shown.page,
+    pageSize: RECORDS_PAGE_SIZE,
     projects: options,
     noProjectCount: rows.filter((row) => row.projectId === null).length,
     total: rows.length,
@@ -456,17 +504,10 @@ function choice<T extends string>(params: Record<string, unknown>, key: string, 
 /** The newest record that matches the Arbitration page's filters and a state, as `paperclipai arbitration latest` asks. */
 async function loadLatest(ctx: PluginContext, stores: Stores, params: Record<string, unknown>): Promise<LatestView> {
   const companyId = requiredString(params, "companyId");
-  const kind = choice(params, "kind", KIND_FILTERS) ?? "all";
-  const review = choice(params, "review", REVIEW_FILTERS) ?? "all";
-  const state = choice(params, "state", RECORD_STATES);
-  const project = parseProjectFilter(optionalString(params, "project"));
+  const filters = recordFilters(params);
   await saveKeptResults(ctx, companyId);
   const [rows, reviews] = await Promise.all([companyRecords(ctx, companyId), stores.reviews.listForCompany(companyId)]);
-  const byRecord = groupReviews(reviews);
-  const matching = rows
-    .filter((row) => matchesProject(row, project) && matchesKindFilter(row, kind) && (state === null || row.state === state))
-    .map((row) => withReview(row, byRecord.get(recordKey(row.issueId, row.commentPrefix)) ?? []))
-    .filter((row) => matchesReviewFilter(row.review.state, review));
+  const matching = matchingRecords(rows, reviews, filters);
   const newest = matching[0];
   if (!newest) return { matches: 0, record: null, exchange: null };
   const exchange = await loadExchange(ctx, stores, { companyId, issueId: newest.issueId, comment: newest.commentPrefix });

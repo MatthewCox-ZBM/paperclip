@@ -927,6 +927,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             originId: input.originId,
             status: input.status,
             includePluginOperations: input.includePluginOperations,
+            kvLabel: input.kvLabel,
             limit: input.limit,
             offset: input.offset,
           });

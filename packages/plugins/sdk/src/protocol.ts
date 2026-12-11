@@ -1995,6 +1995,7 @@ export interface WorkerToHostMethods {
       originId?: string;
       status?: string;
       includePluginOperations?: boolean;
+      kvLabel?: string[];
       limit?: number;
       offset?: number;
     },

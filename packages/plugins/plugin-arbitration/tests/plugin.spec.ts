@@ -14,6 +14,8 @@ import {
   QUESTION_RUNNING,
 } from "../src/questions.js";
 import { REVIEW_ACTIVITY_ACTION } from "../src/reviews.js";
+import { AGREEMENT_COMMENTS_SQL } from "../src/agreement-comments.js";
+import { RECORD_ISSUE_FILTER, RECORDS_PAGE_SIZE } from "../src/records.js";
 import type { AnalyzeResult, AskResult, EndConversationResult, ExchangeView, InstructionsView, LatestView, RecordsView, ReviewResult } from "../src/views.js";
 import { memoryDb, type MemoryDb } from "./memory-db.js";
 import {
@@ -43,7 +45,9 @@ const asUser = { actor: { type: "user" as const, userId: "local-board" }, compan
 
 beforeEach(async () => {
   harness = createTestHarness({ manifest });
-  db = memoryDb(harness.ctx.db.namespace);
+  // The fake database reads the harness's comments through the list as it was before a test spies on it.
+  const listComments = harness.ctx.issues.listComments.bind(harness.ctx.issues);
+  db = memoryDb(harness.ctx.db.namespace, listComments);
   harness.ctx.db.query = db.query;
   harness.ctx.db.execute = db.execute;
   harness.seed({
@@ -76,11 +80,70 @@ describe("records", () => {
     expect(none.total).toBe(6);
   });
 
-  it("pages through more issues than one list call returns", async () => {
-    const filler = Array.from({ length: ISSUE_PAGE_SIZE }, (_, index) => issue({ id: `f${index}` }));
+  it("pages through more record issues than one list call returns", async () => {
+    const filler = Array.from({ length: ISSUE_PAGE_SIZE }, (_, index) => issue({ id: `f${index}`, kvLabels: { "arbitration.kind": "decision" } }));
     harness.seed({ issues: filler });
+    const list = vi.spyOn(harness.ctx.issues, "list");
+    const view = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY });
+    expect(view.total).toBe(ISSUE_PAGE_SIZE + 6);
+    expect(list.mock.calls.map(([input]) => input.offset)).toEqual([0, ISSUE_PAGE_SIZE]);
+  });
+
+  it("lists only the record issues, and reads the agreement comments in one query instead of a list per issue", async () => {
+    const list = vi.spyOn(harness.ctx.issues, "list");
+    const listComments = vi.spyOn(harness.ctx.issues, "listComments");
+    const view = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY });
+    expect(list.mock.calls.map(([input]) => input.kvLabel)).toEqual([[RECORD_ISSUE_FILTER]]);
+    expect(listComments).not.toHaveBeenCalled();
+    expect(db.statements.filter((sql) => sql === AGREEMENT_COMMENTS_SQL)).toHaveLength(1);
+    expect(view.rows.find((row) => row.id === "i1:aaaaaaaa")).toMatchObject({
+      commentId: "aaaaaaaa-0000-4000-8000-000000000001", party: "reviewer", about: "finding", at: "2026-12-07T09:00:00.000Z",
+    });
+  });
+
+  it("still lists only records on a server that ignores the label filter", async () => {
+    const list = harness.ctx.issues.list.bind(harness.ctx.issues);
+    vi.spyOn(harness.ctx.issues, "list").mockImplementation((input) => list({ ...input, kvLabel: undefined }));
     const view = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY });
     expect(view.total).toBe(6);
+    expect(view.rows.map((row) => row.issueId)).not.toContain(plainIssue.id);
+  });
+
+  it("returns one page of the records that match the kind and review filters", async () => {
+    const extra = Array.from({ length: RECORDS_PAGE_SIZE + 10 }, (_, index) =>
+      issue({ id: `x${index}`, kvLabels: { "arbitration.kind": "decision", "arbitration.state": "decided" }, updatedAt: new Date(Date.UTC(2026, 10, 1, 0, index)) }));
+    harness.seed({ issues: extra });
+    const first = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY });
+    expect(first).toMatchObject({ total: 66, matches: 66, page: 1, pageSize: RECORDS_PAGE_SIZE });
+    expect(first.rows).toHaveLength(RECORDS_PAGE_SIZE);
+    const second = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY, page: 2 });
+    expect(second).toMatchObject({ matches: 66, page: 2 });
+    expect([...first.rows, ...second.rows].map((row) => row.id)).toEqual(
+      [threeProposalIssue.id, "d1", "a1", "i1:bbbbbbbb", "i1:aaaaaaaa", ...extra.map((row) => row.id).reverse(), "i1:cccccccc"],
+    );
+    const past = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY, page: 9 });
+    expect(past.page).toBe(2);
+    expect(past.rows.map((row) => row.id)).toEqual(second.rows.map((row) => row.id));
+
+    const audits = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY, kind: "audit" });
+    expect(audits).toMatchObject({ total: 66, matches: 1, page: 1 });
+    expect(audits.rows.map((row) => row.id)).toEqual(["a1"]);
+
+    await harness.performAction(ACTION_KEYS.review, { issueId: "a1", verdict: "approved" }, asUser);
+    const approved = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY, review: "approved" });
+    expect(approved.rows.map((row) => row.id)).toEqual(["a1"]);
+    const pending = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY, review: "pending" });
+    expect(pending.matches).toBe(65);
+    const none = await harness.getData<RecordsView>(DATA_KEYS.records, { companyId: COMPANY, kind: "audit", review: "flagged" });
+    expect(none).toMatchObject({ rows: [], matches: 0, page: 1, total: 66 });
+  });
+
+  it("refuses a page that isn't a whole number from 1, and a filter value it doesn't know", async () => {
+    for (const page of [0, -1, 1.5, "2"]) {
+      await expect(harness.getData(DATA_KEYS.records, { companyId: COMPANY, page })).rejects.toThrow("page must be a whole number from 1");
+    }
+    await expect(harness.getData(DATA_KEYS.records, { companyId: COMPANY, kind: "bogus" })).rejects.toThrow("kind must be one of");
+    await expect(harness.getData(DATA_KEYS.records, { companyId: COMPANY, review: "bogus" })).rejects.toThrow("review must be one of");
   });
 
   it("names a project the company no longer lists", async () => {

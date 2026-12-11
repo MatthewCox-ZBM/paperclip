@@ -191,6 +191,33 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     ).rejects.toThrow("assigneeAgentId must be a UUID or 'null'");
   });
 
+  it("filters plugin issue lists by key/value label expressions", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.missions", createEventBusStub());
+    const labelled: Record<string, Record<string, string>> = {
+      decision: { "arbitration.kind": "decision" },
+      audit: { "arbitration.kind": "audit", "arbitration.state": "passed" },
+      other: { "triage.kind": "bug" },
+      none: {},
+    };
+    for (const [title, kvLabels] of Object.entries(labelled)) {
+      const issue = await services.issues.create({ companyId, title, originKind: "plugin:paperclip.missions:labels" });
+      await db.update(issues).set({ kvLabels }).where(eq(issues.id, issue.id));
+    }
+    const titles = async (kvLabel?: string[]) =>
+      (await services.issues.list({ companyId, originKind: "plugin:paperclip.missions:labels", kvLabel }))
+        .map((issue) => issue.title)
+        .sort();
+
+    expect(await titles()).toEqual(["audit", "decision", "none", "other"]);
+    expect(await titles(["arbitration.kind"])).toEqual(["audit", "decision"]);
+    expect(await titles(["arbitration.kind=audit|decision"])).toEqual(["audit", "decision"]);
+    expect(await titles(["arbitration.kind=decision"])).toEqual(["decision"]);
+    expect(await titles(["arbitration.kind", "arbitration.state=passed"])).toEqual(["audit"]);
+    await expect(services.issues.list({ companyId, kvLabel: ["Bad Key"] })).rejects.toThrow("Invalid label key");
+    await expect(services.issues.list({ companyId, kvLabel: [] })).rejects.toThrow("kvLabel must provide 1 to");
+  });
+
   it("returns plugin-safe execution workspace metadata scoped to the company", async () => {
     const { companyId } = await seedCompanyAndAgent();
     const otherCompanyId = randomUUID();

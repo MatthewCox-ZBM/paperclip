@@ -168,6 +168,39 @@ describe("plugin SDK test harness", () => {
     );
   });
 
+  it("filters listed issues by key/value label expressions like the host", async () => {
+    const manifest: PaperclipPluginManifestV1 = {
+      id: "paperclip.test-label-filter",
+      apiVersion: 1,
+      version: "0.1.0",
+      displayName: "Label Filter",
+      description: "Test plugin",
+      author: "Paperclip",
+      categories: ["automation"],
+      capabilities: ["issues.read"],
+      entrypoints: { worker: "./dist/worker.js" },
+    };
+    const harness = createTestHarness({ manifest });
+    harness.seed({
+      issues: [
+        seededIssue({ id: "decision", companyId: "company-1", title: "decision", kvLabels: { "arbitration.kind": "decision" } }),
+        seededIssue({ id: "audit", companyId: "company-1", title: "audit", kvLabels: { "arbitration.kind": "audit", "arbitration.state": "passed" } }),
+        seededIssue({ id: "other", companyId: "company-1", title: "other", kvLabels: { "triage.kind": "bug" } }),
+        seededIssue({ id: "none", companyId: "company-1", title: "none" }),
+      ],
+    });
+    const titles = async (kvLabel?: string[]) =>
+      (await harness.ctx.issues.list({ companyId: "company-1", kvLabel })).map((issue) => issue.title).sort();
+
+    expect(await titles()).toEqual(["audit", "decision", "none", "other"]);
+    expect(await titles(["arbitration.kind"])).toEqual(["audit", "decision"]);
+    expect(await titles(["arbitration.kind=audit|decision"])).toEqual(["audit", "decision"]);
+    expect(await titles(["arbitration.kind=decision"])).toEqual(["decision"]);
+    expect(await titles(["arbitration.kind", "arbitration.state=passed"])).toEqual(["audit"]);
+    await expect(titles(["Bad Key"])).rejects.toThrow("Invalid label key");
+    await expect(titles([])).rejects.toThrow("kvLabel must provide at least one");
+  });
+
   it("returns tombstone-safe deleted comments from the in-memory issue helper", async () => {
     const manifest: PaperclipPluginManifestV1 = {
       id: "paperclip.test-comment-redaction",

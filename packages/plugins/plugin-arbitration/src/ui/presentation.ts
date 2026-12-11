@@ -5,7 +5,7 @@ import { PAGE_ROUTE } from "../constants.js";
 import type { About, Party, RecordKind } from "../contract.js";
 import { KIND_FILTERS, type ExchangeEntry, type KindFilter, type RecordRow, type RecordSnapshot } from "../records.js";
 import { PAGE_DEFAULT_REVIEW_FILTER, REVIEW_FILTERS, type ReviewFilter, type ReviewStatus } from "../reviews.js";
-import type { AnalysisStreamEvent } from "../views.js";
+import type { AnalysisStreamEvent, RecordsView } from "../views.js";
 
 export const KIND_LABELS: Record<RecordKind, string> = { decision: "Decision", audit: "Release audit", agreement: "Agreement" };
 
@@ -15,6 +15,8 @@ export interface Route {
   project: string;
   kind: KindFilter;
   review: ReviewFilter;
+  /** The list's page, counted from 1. */
+  page: number;
 }
 
 export function readRoute(pathname: string, search: string): Route {
@@ -24,20 +26,24 @@ export function readRoute(pathname: string, search: string): Route {
   const query = new URLSearchParams(search);
   const kind = query.get("kind");
   const review = query.get("review");
+  const page = query.get("page") ?? "";
   return {
     issueId: rest[0] ?? null,
     comment: rest[1] ?? null,
     project: query.get("project") ?? "all",
     kind: (KIND_FILTERS as readonly string[]).includes(kind ?? "") ? (kind as KindFilter) : "all",
     review: (REVIEW_FILTERS as readonly string[]).includes(review ?? "") ? (review as ReviewFilter) : PAGE_DEFAULT_REVIEW_FILTER,
+    page: /^[1-9]\d*$/.test(page) ? Number(page) : 1,
   };
 }
 
-export function listPath(route: Pick<Route, "project" | "kind" | "review">): string {
+/** The list's path for a route. The query leaves out each default: all projects and kinds, the default review filter, and page 1. */
+export function listPath(route: Pick<Route, "project" | "kind" | "review"> & Partial<Pick<Route, "page">>): string {
   const query = new URLSearchParams();
   if (route.project !== "all") query.set("project", route.project);
   if (route.kind !== "all") query.set("kind", route.kind);
   if (route.review !== PAGE_DEFAULT_REVIEW_FILTER) query.set("review", route.review);
+  if (route.page !== undefined && route.page > 1) query.set("page", String(route.page));
   const text = query.toString();
   return `/${PAGE_ROUTE}${text ? `?${text}` : ""}`;
 }
@@ -47,6 +53,18 @@ export function detailPath(row: RecordRow, route: Route): string {
   const list = listPath(route);
   const at = list.indexOf("?");
   return at >= 0 ? `${base}${list.slice(at)}` : base;
+}
+
+/** Which rows of the matching records a page shows, as "51–100 of 198". */
+export function pageRange(view: Pick<RecordsView, "page" | "pageSize" | "matches" | "rows">): string {
+  if (view.matches === 0) return "None shown";
+  const first = (view.page - 1) * view.pageSize + 1;
+  return `${first}–${first + view.rows.length - 1} of ${view.matches}`;
+}
+
+/** How many pages the matching records fill: at least one. */
+export function pageCount(view: Pick<RecordsView, "pageSize" | "matches">): number {
+  return Math.max(1, Math.ceil(view.matches / view.pageSize));
 }
 
 export function formatTime(value: string | null): string {

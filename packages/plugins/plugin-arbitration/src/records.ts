@@ -75,6 +75,18 @@ export interface ExchangeEntry {
   focus: boolean;
 }
 
+/** The comment fields an agreement's row reads: the comment holding the agreement, without its body. */
+export type AgreementComment = Pick<IssueComment, "id" | "createdAt" | "deletedAt" | "kvLabels">;
+
+/**
+ * The `kvLabel` filter that lists only the issues holding a record: their
+ * `arbitration.kind` label names a record kind.
+ */
+export const RECORD_ISSUE_FILTER = `${ISSUE_LABEL.kind}=${RECORD_KINDS.join("|")}`;
+
+/** The most rows one page of the Arbitration page's list holds. */
+export const RECORDS_PAGE_SIZE = 50;
+
 export type ProjectFilter = { kind: "all" } | { kind: "none" } | { kind: "project"; projectId: string };
 /** The Arbitration page's Kind filter, which `paperclipai arbitration latest --kind` also applies. */
 export const KIND_FILTERS = ["all", ...RECORD_KINDS] as const;
@@ -146,12 +158,12 @@ function holderBase(issue: Issue, kind: RecordKind): Omit<RecordRow, "id" | "com
   };
 }
 
-export function findComment(comments: IssueComment[], prefix: string): IssueComment | null {
+export function findComment<T extends Pick<IssueComment, "id" | "deletedAt">>(comments: readonly T[], prefix: string): T | null {
   const matches = comments.filter((comment) => comment.id.startsWith(prefix) && !comment.deletedAt);
   return matches.length === 1 ? matches[0] : null;
 }
 
-export function holderRecords(issue: Issue, comments: IssueComment[] | null): RecordRow[] {
+export function holderRecords(issue: Issue, comments: readonly AgreementComment[] | null): RecordRow[] {
   const kind = recordKind(issue);
   if (!kind) return [];
   const base = holderBase(issue, kind);
@@ -186,6 +198,16 @@ export function matchesKindFilter(row: Pick<RecordRow, "kind">, filter: KindFilt
 /** Newest first: a decision's or audit's issue by its last update, an agreement by its comment's time. */
 export function sortRows(rows: RecordRow[]): RecordRow[] {
   return [...rows].sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id));
+}
+
+/**
+ * One page of rows, counted from 1. A page past the last gives the last page,
+ * so a list that shrank since the link was made still shows rows.
+ */
+export function pageOf<T>(rows: readonly T[], page: number, size = RECORDS_PAGE_SIZE): { rows: T[]; page: number } {
+  const last = Math.max(1, Math.ceil(rows.length / size));
+  const shown = Math.min(Math.max(1, page), last);
+  return { rows: rows.slice((shown - 1) * size, shown * size), page: shown };
 }
 
 export function agentSummaries(agents: Agent[]): Map<string, AgentSummary> {

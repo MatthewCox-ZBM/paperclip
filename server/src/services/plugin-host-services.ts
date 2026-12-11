@@ -43,6 +43,7 @@ import { agentService } from "./agents.js";
 import { projectService } from "./projects.js";
 import { executionWorkspaceService } from "./execution-workspaces.js";
 import { issueService } from "./issues.js";
+import { parseCanonicalKvLabelFilters } from "./issue-structured-fields.js";
 import { issueThreadInteractionService } from "./issue-thread-interactions.js";
 import { goalService } from "./goals.js";
 import { documentService } from "./documents.js";
@@ -2171,8 +2172,10 @@ export function buildHostServices(
         // issues are filtered at the SQL layer before they can reach a plugin.
         const readCondition = await issueReadSqlCondition(db, pluginIssuePrivacyActor);
         const limit = parseWindowValue(params.limit);
+        const { kvLabel, ...filters } = params;
         const queried = (await issues.list(companyId, {
-          ...(params as any),
+          ...(filters as any),
+          kvLabelFilters: kvLabel === undefined ? undefined : parseCanonicalKvLabelFilters(kvLabel),
           readCondition,
           limit: limit === 0 ? 1 : limit ?? undefined,
           offset: parseWindowValue(params.offset) ?? 0,

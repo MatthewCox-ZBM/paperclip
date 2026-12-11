@@ -1,4 +1,8 @@
-import type { PluginDatabaseClient } from "@paperclipai/plugin-sdk";
+import type { IssueComment, PluginDatabaseClient } from "@paperclipai/plugin-sdk";
+import { AGREEMENT_COMMENTS_SQL } from "../src/agreement-comments.js";
+
+/** Where the fake's `public.issue_comments` reads come from: the test harness's comments. */
+export type CommentSource = (issueId: string, companyId: string) => Promise<IssueComment[]>;
 
 export const REVIEW_COLUMNS = [
   "id",
@@ -71,7 +75,12 @@ function newestFirst<T extends { created_at: unknown; id: unknown }>(rows: T[]):
   );
 }
 
-export function memoryDb(namespace: string): MemoryDb {
+function textTime(value: Date | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  return value instanceof Date ? value.toISOString() : value;
+}
+
+export function memoryDb(namespace: string, comments: CommentSource = async () => []): MemoryDb {
   const reviews: ReviewRow[] = [];
   const analyses: AnalysisRow[] = [];
   const questions: QuestionRow[] = [];
@@ -182,6 +191,27 @@ export function memoryDb(namespace: string): MemoryDb {
     throw new Error(`unexpected question statement: ${sql}`);
   }
 
+  /** Answers the agreement comments' read as Postgres would, with times as text as they cross the worker's RPC. */
+  async function queryAgreementComments(sql: string, params: unknown[]): Promise<Record<string, unknown>[]> {
+    if (sql !== AGREEMENT_COMMENTS_SQL) throw new Error(`unexpected issue_comments query: ${sql}`);
+    const [companyId, issueIds, prefixes] = params as [string, string, string];
+    const wanted = prefixes.split(",");
+    const rows: Record<string, unknown>[] = [];
+    for (const issueId of issueIds.split(",")) {
+      for (const comment of await comments(issueId, companyId)) {
+        if (comment.companyId !== companyId || !wanted.some((prefix) => comment.id.startsWith(prefix))) continue;
+        rows.push({
+          id: comment.id,
+          issue_id: comment.issueId,
+          created_at: textTime(comment.createdAt),
+          deleted_at: textTime(comment.deletedAt),
+          kv_labels: comment.kvLabels ?? {},
+        });
+      }
+    }
+    return rows;
+  }
+
   function queryQuestions(sql: string, params: unknown[]): QuestionRow[] {
     if (!sql.includes("WHERE company_id = $1 AND issue_id = $2")) throw new Error(`unexpected question query: ${sql}`);
     return newestFirst(questions.filter((row) => row.company_id === params[0] && row.issue_id === params[1]));
@@ -202,6 +232,7 @@ export function memoryDb(namespace: string): MemoryDb {
       if (sql.includes(questionTable)) return queryQuestions(sql, params) as T[];
       if (sql.includes(analysisTable)) return queryAnalyses(sql, params) as T[];
       if (sql.includes(reviewTable)) return queryReviews(params) as T[];
+      if (sql.includes("public.issue_comments")) return (await queryAgreementComments(sql, params)) as T[];
       throw new Error(`query outside the plugin's tables: ${sql}`);
     },
     async execute(sql: string, params: unknown[] = []) {
