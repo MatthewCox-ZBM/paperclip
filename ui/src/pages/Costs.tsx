@@ -41,7 +41,7 @@ import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useCompany } from "../context/CompanyContext";
 import { AzureFoundryCostImport } from "../components/AzureFoundryCostImport";
 import { useCloudInstance } from "../hooks/useCloudInstance";
-import { useDateRange, PRESET_KEYS, PRESET_LABELS } from "../hooks/useDateRange";
+import { useDateRange, PRESET_KEYS, PRESET_LABELS, reportPeriodKey } from "../hooks/useDateRange";
 import { useHiddenSettings } from "../hooks/useHiddenSettings";
 import { retainQuotaWindows } from "../lib/quota-refresh";
 import { queryKeys } from "../lib/queryKeys";
@@ -273,13 +273,9 @@ export function Costs({
 
   const weekRange = useMemo(() => currentWeekRange(), [today]);
   const companyId = selectedCompanyId ?? NO_COMPANY;
-  // The clock advances the request bounds, not the identity of the report.
   // Keep successful data visible during polling; a different company or selected
   // period still gets its own cache entry and initial loading state.
-  // Month/year-to-date become a different reporting period at their UTC
-  // boundary. Rolling windows retain identity as their lower bound advances.
-  const reportQueryFrom = ["custom", "mtd", "ytd"].includes(preset) ? from || undefined : undefined;
-  const reportQueryTo = preset === "custom" ? to || undefined : preset;
+  const { from: reportQueryFrom, to: reportQueryTo } = reportPeriodKey(preset, from, to);
 
   const subscriptionKey = ["cost-subscriptions", companyId, reportQueryFrom, reportQueryTo];
   const { data: subscriptions, error: subscriptionError } = useQuery({

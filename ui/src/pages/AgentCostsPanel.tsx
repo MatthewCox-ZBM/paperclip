@@ -8,7 +8,7 @@ import { EmptyState } from "../components/EmptyState";
 import { MetricCard } from "../components/MetricCard";
 import { PageSkeleton } from "../components/PageSkeleton";
 import { Button } from "@/components/ui/button";
-import { useDateRange, PRESET_KEYS, PRESET_LABELS } from "../hooks/useDateRange";
+import { useDateRange, PRESET_KEYS, PRESET_LABELS, reportPeriodKey } from "../hooks/useDateRange";
 import { queryKeys } from "../lib/queryKeys";
 import { agentModelCostRowDetail, agentModelCostRowKey, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
 
@@ -24,8 +24,7 @@ export function agentModelCostRows(rows: readonly CostByAgentModel[] | undefined
 
 export function AgentCostsPanel({ agentId, agentName, companyId }: { agentId: string; agentName: string; companyId: string }) {
   const { preset, setPreset, customFrom, setCustomFrom, customTo, setCustomTo, from, to, customReady } = useDateRange();
-  const reportFrom = ["custom", "mtd", "ytd"].includes(preset) ? from || undefined : undefined;
-  const reportTo = preset === "custom" ? to || undefined : preset;
+  const { from: reportFrom, to: reportTo } = reportPeriodKey(preset, from, to);
   const spend = useQuery({
     queryKey: [...queryKeys.costs(companyId, reportFrom, reportTo), "agent", agentId],
     queryFn: async () => {

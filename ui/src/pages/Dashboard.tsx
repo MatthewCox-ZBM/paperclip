@@ -12,6 +12,8 @@ import { activityApi } from "../api/activity";
 import { accessApi } from "../api/access";
 import { issuesApi } from "../api/issues";
 import { agentsApi } from "../api/agents";
+import { costsApi } from "../api/costs";
+import { computeRange } from "../hooks/useDateRange";
 import { buildCompanyUserProfileMap } from "../lib/company-members";
 import { useCompany } from "../context/CompanyContext";
 import { useDialogActions } from "../context/DialogContext";
@@ -167,6 +169,23 @@ export function Dashboard() {
   const { data, isLoading, dataUpdatedAt: dashboardUpdatedAt } = dashboardQuery;
   const dashboardView = useQueryView(dashboardQuery);
   usePublishSharedQueryData(sharedDashboard, data, dashboardUpdatedAt);
+
+  const { data: todaySpend } = useQuery({
+    queryKey: queryKeys.dashboardSpend(selectedCompanyId!, "today"),
+    queryFn: () => {
+      const { from, to } = computeRange("today");
+      return costsApi.summary(selectedCompanyId!, from, to);
+    },
+    enabled: !!selectedCompanyId,
+  });
+  const { data: weekSpend } = useQuery({
+    queryKey: queryKeys.dashboardSpend(selectedCompanyId!, "7d"),
+    queryFn: () => {
+      const { from, to } = computeRange("7d");
+      return costsApi.summary(selectedCompanyId!, from, to);
+    },
+    enabled: !!selectedCompanyId,
+  });
 
   const activityQueryKey = [...queryKeys.activity(selectedCompanyId!), { limit: DASHBOARD_ACTIVITY_LIMIT }] as const;
   const sharedActivity = useSharedPollingQuery({
@@ -417,7 +436,7 @@ export function Dashboard() {
             </div>
           ) : null}
 
-          <div className={cn("grid auto-rows-fr grid-cols-2 items-stretch xl:grid-cols-4", designSandbox ? "gap-4" : "gap-1 sm:gap-2")}>
+          <div className={cn("grid auto-rows-fr grid-cols-2 items-stretch md:grid-cols-3 xl:grid-cols-6", designSandbox ? "gap-4" : "gap-1 sm:gap-2")}>
             <MetricCard
               appearance={designSandbox ? "card" : "plain"}
               icon={Bot}
@@ -444,6 +463,22 @@ export function Dashboard() {
                   {data.tasks.blocked} blocked
                 </span>
               }
+            />
+            <MetricCard
+              appearance={designSandbox ? "card" : "plain"}
+              icon={DollarSign}
+              value={todaySpend ? formatCents(todaySpend.spendCents) : "—"}
+              label="Today"
+              to="/costs"
+              description={<span>Spent since midnight</span>}
+            />
+            <MetricCard
+              appearance={designSandbox ? "card" : "plain"}
+              icon={DollarSign}
+              value={weekSpend ? formatCents(weekSpend.spendCents) : "—"}
+              label="Last 7 Days"
+              to="/costs"
+              description={<span>Spent since midnight 7 days ago</span>}
             />
             <MetricCard
               appearance={designSandbox ? "card" : "plain"}

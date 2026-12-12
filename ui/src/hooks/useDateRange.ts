@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-export type DatePreset = "mtd" | "7d" | "30d" | "ytd" | "all" | "custom";
+export type DatePreset = "today" | "mtd" | "7d" | "30d" | "ytd" | "all" | "custom";
 
 export const PRESET_LABELS: Record<DatePreset, string> = {
+  today: "Today",
   mtd: "Month to Date",
   "7d": "7 Days",
   "30d": "30 Days",
@@ -11,7 +12,7 @@ export const PRESET_LABELS: Record<DatePreset, string> = {
   custom: "Custom",
 };
 
-export const PRESET_KEYS: DatePreset[] = ["mtd", "7d", "30d", "ytd", "all", "custom"];
+export const PRESET_KEYS: DatePreset[] = ["today", "mtd", "7d", "30d", "ytd", "all", "custom"];
 
 // note: computeRange is called inside a useMemo that re-evaluates once per minute
 // (driven by minuteTick). this means sliding windows (7d, 30d) advance their upper
@@ -20,6 +21,10 @@ export function computeRange(preset: DatePreset): { from: string; to: string } {
   const now = new Date();
   const to = now.toISOString();
   switch (preset) {
+    case "today": {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      return { from: d.toISOString(), to };
+    }
     case "mtd": {
       const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
       return { from: d.toISOString(), to };
@@ -40,6 +45,22 @@ export function computeRange(preset: DatePreset): { from: string; to: string } {
     case "custom":
       return { from: "", to: "" };
   }
+}
+
+// The clock advances the request bounds, not the identity of the report.
+// Today, month/year-to-date and a custom range become a different reporting
+// period when their lower bound moves. Rolling windows retain identity as their
+// lower bound advances.
+export function reportPeriodKey(
+  preset: DatePreset,
+  from: string,
+  to: string,
+): { from: string | undefined; to: string | undefined } {
+  const fixedStart = preset === "custom" || preset === "today" || preset === "mtd" || preset === "ytd";
+  return {
+    from: fixedStart ? from || undefined : undefined,
+    to: preset === "custom" ? to || undefined : preset,
+  };
 }
 
 // floor a Date to the nearest minute so the query key is stable across
