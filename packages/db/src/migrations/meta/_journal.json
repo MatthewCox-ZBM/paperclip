@@ -3634,6 +3634,13 @@
       "when": 1796626908491,
       "tag": "0520_wise_supreme_intelligence",
       "breakpoints": true
+    },
+    {
+      "idx": 521,
+      "version": "7",
+      "when": 1797194335640,
+      "tag": "0521_illegal_red_wolf",
+      "breakpoints": true
     }
   ]
 }
