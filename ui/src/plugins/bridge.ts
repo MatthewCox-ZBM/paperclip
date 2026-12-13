@@ -32,6 +32,7 @@ import type {
   PluginLauncherBounds,
   PluginLauncherRenderContextSnapshot,
   PluginLauncherRenderEnvironment,
+  PluginUserSecretSlot,
 } from "@paperclipai/shared";
 import { pluginsApi } from "@/api/plugins";
 import { ApiError } from "@/api/client";
@@ -65,6 +66,12 @@ export interface PluginDataResult<T = unknown> {
   loading: boolean;
   error: PluginBridgeError | null;
   refresh(): void;
+}
+
+/** Mirrors the SDK's `PluginUserSecretGrantsResult`. */
+export interface PluginUserSecretGrantsResult extends PluginDataResult<PluginUserSecretSlot[]> {
+  grant(key: string): Promise<PluginUserSecretSlot>;
+  revoke(key: string): Promise<PluginUserSecretSlot>;
 }
 
 export type PluginToastInput = ToastInput;
@@ -446,6 +453,74 @@ export function usePluginData<T = unknown>(
   }, []);
 
   return { data, loading, error, refresh };
+}
+
+// ---------------------------------------------------------------------------
+// usePluginUserSecretGrants — concrete implementation
+// ---------------------------------------------------------------------------
+
+/**
+ * Concrete implementation of `usePluginUserSecretGrants()`: the signed-in
+ * member's personal secret slots for the calling plugin in the active company,
+ * read and changed through the host's `me/secret-grants` routes. The plugin is
+ * the one whose UI renders the hook, so a plugin can't ask about another's.
+ */
+export function usePluginUserSecretGrants(): PluginUserSecretGrantsResult {
+  const { pluginId, hostContext } = usePluginBridgeContext();
+  const companyId = hostContext.companyId;
+  const [data, setData] = useState<PluginUserSecretSlot[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<PluginBridgeError | null>(null);
+  const [refreshCounter, setRefreshCounter] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!companyId) {
+      setData(null);
+      setLoading(false);
+      setError({ code: "UNKNOWN", message: "Select an organization first." });
+      return;
+    }
+    setLoading(true);
+    pluginsApi
+      .listMySecretGrants(companyId, pluginId)
+      .then((slots) => {
+        if (cancelled) return;
+        setData(slots);
+        setError(null);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setData(null);
+        setError(extractBridgeError(err));
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pluginId, companyId, refreshCounter]);
+
+  const refresh = useCallback(() => setRefreshCounter((c) => c + 1), []);
+  const change = useCallback(
+    async (key: string, grant: boolean): Promise<PluginUserSecretSlot> => {
+      if (!companyId) throw { code: "UNKNOWN", message: "Select an organization first." } satisfies PluginBridgeError;
+      try {
+        const slot = grant
+          ? await pluginsApi.grantMySecret(companyId, pluginId, key)
+          : await pluginsApi.revokeMySecret(companyId, pluginId, key);
+        setData((current) => current?.map((item) => (item.key === slot.key ? slot : item)) ?? current);
+        return slot;
+      } catch (err) {
+        throw extractBridgeError(err);
+      }
+    },
+    [pluginId, companyId],
+  );
+  const grant = useCallback((key: string) => change(key, true), [change]);
+  const revoke = useCallback((key: string) => change(key, false), [change]);
+
+  return { data, loading, error, refresh, grant, revoke };
 }
 
 // ---------------------------------------------------------------------------

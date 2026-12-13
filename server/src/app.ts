@@ -175,6 +175,7 @@ import { onboardingChatRoutes } from "./routes/onboarding-chat.js";
 import { boardChatRoutes } from "./routes/board-chat.js";
 import { approvalRoutes } from "./routes/approvals.js";
 import { secretRoutes } from "./routes/secrets.js";
+import { pluginUserSecretGrantRoutes } from "./routes/plugin-user-secret-grants.js";
 import { toolAccessRoutes } from "./routes/tool-access.js";
 import {
   chatChannelRoutes,
@@ -955,6 +956,7 @@ export async function createApp(
   api.use(voiceSessionRoutes(db, chatChannels.voice));
   api.use(approvalRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(secretRoutes(db));
+  api.use(pluginUserSecretGrantRoutes(db));
   api.use(managedAgentProfileRoutes(db));
   api.use(remoteAgentProfileRoutes(db));
   api.use(

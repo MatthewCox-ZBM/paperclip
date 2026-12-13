@@ -77,6 +77,7 @@ import {
   writePluginLocalFolderTextAtomic,
 } from "./plugin-local-folders.js";
 import { createPluginSecretsHandler } from "./plugin-secrets-handler.js";
+import { canMemberReadIssue } from "./member-issue-access.js";
 import { logActivity } from "./activity-log.js";
 import { createRunSecretRedactionRegistry } from "./run-secret-redaction.js";
 import type { PluginEventBus } from "./plugin-event-bus.js";
@@ -1844,6 +1845,11 @@ export function buildHostServices(
         await ensurePluginAvailableForCompany(companyId);
         return secretsHandler.resolve({ ...params, companyId });
       },
+      async resolveUser(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        return secretsHandler.resolveUserSecret({ companyId, userId: params.userId, key: params.key });
+      },
     },
 
     environmentTasks: {
@@ -2189,6 +2195,11 @@ export function buildHostServices(
         if (!inCompany(issue, companyId)) return null;
         if (!(await pluginCanReadIssue(issue))) return null;
         return issue as Issue;
+      },
+      async canUserRead(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        return canMemberReadIssue(db, { companyId, issueId: params.issueId, userId: params.userId });
       },
       async create(params) {
         const companyId = ensureCompanyId(params.companyId);

@@ -49,6 +49,7 @@
  */
 export {
   usePluginData,
+  usePluginUserSecretGrants,
   usePluginAction,
   useHostContext,
   useHostNavigation,
@@ -139,6 +140,8 @@ export type {
   PluginLauncherBounds,
   PluginLauncherRenderEnvironment,
   PluginDataResult,
+  PluginUserSecretGrantsResult,
+  PluginUserSecretSlot,
   PluginActionFn,
   PluginStreamResult,
   PluginToastTone,

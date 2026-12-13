@@ -14,6 +14,7 @@
 
 import {
   usePluginData,
+  usePluginUserSecretGrants,
   usePluginAction,
   useHostContext,
   useHostLocation,
@@ -685,6 +686,7 @@ export function initPluginBridge(
     reactDom,
     sdkUi: {
       usePluginData,
+      usePluginUserSecretGrants,
       usePluginAction,
       useHostContext,
       useHostLocation,

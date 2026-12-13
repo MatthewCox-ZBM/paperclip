@@ -151,12 +151,13 @@ export interface HostServices {
     fetch(params: WorkerToHostMethods["http.fetch"][0]): Promise<WorkerToHostMethods["http.fetch"][1]>;
   };
 
-  /** Provides `secrets.resolve`. */
+  /** Provides `secrets.resolve` and `secrets.resolveUser`. */
   secrets: {
     resolve(
       params: WorkerToHostMethods["secrets.resolve"][0],
       context?: WorkerHostCallContext,
     ): Promise<string>;
+    resolveUser(params: WorkerToHostMethods["secrets.resolveUser"][0]): Promise<WorkerToHostMethods["secrets.resolveUser"][1]>;
   };
 
   /** Provides `environmentTasks.reportStartupStage`. */
@@ -243,6 +244,7 @@ export interface HostServices {
   issues: {
     list(params: WorkerToHostMethods["issues.list"][0]): Promise<WorkerToHostMethods["issues.list"][1]>;
     get(params: WorkerToHostMethods["issues.get"][0]): Promise<WorkerToHostMethods["issues.get"][1]>;
+    canUserRead(params: WorkerToHostMethods["issues.canUserRead"][0]): Promise<WorkerToHostMethods["issues.canUserRead"][1]>;
     create(params: WorkerToHostMethods["issues.create"][0]): Promise<WorkerToHostMethods["issues.create"][1]>;
     update(params: WorkerToHostMethods["issues.update"][0]): Promise<WorkerToHostMethods["issues.update"][1]>;
     getRelations(params: WorkerToHostMethods["issues.relations.get"][0]): Promise<WorkerToHostMethods["issues.relations.get"][1]>;
@@ -431,6 +433,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
 
   // Secrets
   "secrets.resolve": "secrets.read-ref",
+  "secrets.resolveUser": "secrets.read-user-ref",
 
   // Activity
   "activity.log": "activity.log.write",
@@ -480,6 +483,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
   // Issues
   "issues.list": "issues.read",
   "issues.get": "issues.read",
+  "issues.canUserRead": "issues.read-access",
   "issues.create": "issues.create",
   "issues.update": "issues.update",
   "issues.relations.get": "issue.relations.read",
@@ -812,6 +816,9 @@ export function createHostClientHandlers(
       const companyId = resolveRequiredCompanyId("secrets.resolve", params, context);
       return services.secrets.resolve({ ...params, companyId }, context);
     }),
+    "secrets.resolveUser": gated("secrets.resolveUser", async (params) => {
+      return services.secrets.resolveUser(params);
+    }),
 
     // Activity
     "activity.log": gated("activity.log", async (params) => {
@@ -957,6 +964,9 @@ export function createHostClientHandlers(
     }),
     "issues.get": gated("issues.get", async (params) => {
       return services.issues.get(params);
+    }),
+    "issues.canUserRead": gated("issues.canUserRead", async (params) => {
+      return services.issues.canUserRead(params);
     }),
     "issues.create": gated("issues.create", async (params) => {
       return services.issues.create(params);

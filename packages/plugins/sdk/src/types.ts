@@ -770,6 +770,24 @@ export interface PluginSecretsClient {
     secretRef: string | EnvSecretRefBinding,
     options?: { companyId?: string; configPath?: string },
   ): Promise<string>;
+
+  /**
+   * Resolve one company member's own value of a personal secret slot.
+   *
+   * Requires the `secrets.read-user-ref` capability. The host answers only
+   * while the member is an active member of the company, the plugin isn't
+   * disabled for it, the slot is active and the member has granted this plugin
+   * the use of their value for that slot; otherwise it throws. Each read is
+   * recorded with the member as the responsible user.
+   *
+   * Like `resolve`, call it at use time and never cache, log or store the value.
+   *
+   * @param input.key - The slot's key (`user_secret_definitions.key`), e.g. `slack_webhook_url`
+   * @param input.userId - The member whose value is read
+   * @param input.companyId - The company the slot and the member belong to
+   * @returns The member's value
+   */
+  resolveUserSecret(input: { companyId: string; userId: string; key: string }): Promise<string>;
 }
 
 /**
@@ -1092,9 +1110,13 @@ export interface PluginDataClient {
    * Register a handler for a plugin-defined data key.
    *
    * @param key - Stable string identifier for this data type (e.g. `"sync-health"`)
-   * @param handler - Async function that receives request params and returns JSON-serializable data
+   * @param handler - Async function that receives request params plus the immutable host actor context (who is
+   *   asking, as for actions) and returns JSON-serializable data
    */
-  register(key: string, handler: (params: Record<string, unknown>) => Promise<unknown>): void;
+  register(
+    key: string,
+    handler: (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>,
+  ): void;
 }
 
 /**
@@ -1626,6 +1648,16 @@ export interface PluginIssuesClient {
     offset?: number;
   }): Promise<Issue[]>;
   get(issueId: string, companyId: string): Promise<Issue | null>;
+  /**
+   * Whether a company member can read an issue, by the same rules the host
+   * applies when that member opens it: active membership, private tasks,
+   * private projects and private channels. False for an issue outside the
+   * company, an unknown member or a member who has left.
+   *
+   * Requires the `issues.read-access` capability. Use it before telling a
+   * person about an issue, such as a personal notification.
+   */
+  canUserRead(issueId: string, companyId: string, userId: string): Promise<boolean>;
   create(input: {
     companyId: string;
     projectId?: string;

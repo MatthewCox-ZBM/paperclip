@@ -1,4 +1,5 @@
 import type {
+  PluginUserSecretGrantsResult,
   PluginDataResult,
   PluginActionFn,
   HostLocation,
@@ -48,6 +49,36 @@ export function usePluginData<T = unknown>(
     (nextKey: string, nextParams?: Record<string, unknown>) => PluginDataResult<T>
   >("usePluginData");
   return impl(key, params);
+}
+
+// ---------------------------------------------------------------------------
+// usePluginUserSecretGrants
+// ---------------------------------------------------------------------------
+
+/**
+ * The signed-in member's personal secret slots for this plugin in the active
+ * company, and their grants of them to this plugin.
+ *
+ * The host reads and changes only the signed-in member's own grants, through
+ * `/api/companies/:companyId/plugins/:pluginId/me/secret-grants`; the worker
+ * can't grant itself anything. A granted slot's value is what the worker reads
+ * with `ctx.secrets.resolveUserSecret` (capability `secrets.read-user-ref`).
+ *
+ * @example
+ * ```tsx
+ * function Slots() {
+ *   const slots = usePluginUserSecretGrants();
+ *   return slots.data?.map((slot) => (
+ *     <button key={slot.key} onClick={() => (slot.granted ? slots.revoke(slot.key) : slots.grant(slot.key))}>
+ *       {slot.name}: {slot.granted ? "granted" : "not granted"}
+ *     </button>
+ *   ));
+ * }
+ * ```
+ */
+export function usePluginUserSecretGrants(): PluginUserSecretGrantsResult {
+  const impl = getSdkUiRuntimeValue<() => PluginUserSecretGrantsResult>("usePluginUserSecretGrants");
+  return impl();
 }
 
 // ---------------------------------------------------------------------------
