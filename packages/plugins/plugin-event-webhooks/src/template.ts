@@ -8,12 +8,15 @@
  * - `{{ path ?? <JSON literal> }}` gives a fallback for a missing or null value, e.g. `{{ pr.url ?? "none" }}` or
  *   `{{ event.payload.count ?? 0 }}`.
  * - A path starts at one of TEMPLATE_ROOTS and continues with `.name` and `[index]` steps.
+ * - `secrets.*` is refused: a failed delivery's body is kept as rendered for its retries, so a secret in it would be
+ *   stored as plain text. A personal webhook names its secrets in its URL, headers, bearer token and signing secret.
  *
  * The template is parsed as JSON once and filled in as a tree, never as text, so every rendered body is valid JSON
  * and no value needs escaping. Placeholders belong in values only: an object key is copied as written.
  */
 
-export const TEMPLATE_ROOTS = ["event", "change", "issue", "pr", "webhook"] as const;
+/** `owner` is the person a personal webhook belongs to (`owner.userId`), and null for a company webhook. */
+export const TEMPLATE_ROOTS = ["event", "change", "issue", "pr", "webhook", "owner"] as const;
 export type TemplateRoot = (typeof TEMPLATE_ROOTS)[number];
 
 export class TemplateError extends Error {
@@ -53,6 +56,13 @@ const STEP = /\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]/g;
  */
 export function parsePath(pathText: string, where = `"${pathText}"`): PathStep[] {
   const text = pathText.trim();
+  // Checked before the path syntax: a slot key may hold "-", which isn't a path step.
+  if (/^secrets(?![A-Za-z0-9_])/.test(text)) {
+    throw new TemplateError(
+      `${where}: secrets can't be used here. A secret goes only in a personal webhook's URL, headers, bearer token or ` +
+      "signing secret, never in its body or conditions: a failed delivery's body is stored as plain text for its retries.",
+    );
+  }
   if (!PATH.test(text)) {
     throw new TemplateError(`${where}: "${text}" isn't a path such as event.payload.issueId or pr.url`);
   }
@@ -135,7 +145,7 @@ function asText(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** Fill a compiled template from a context of roots (event, change, issue, pr, webhook). */
+/** Fill a compiled template from a context of roots (event, change, issue, pr, webhook, owner). */
 export function renderTemplate(template: CompiledTemplate, context: Record<string, unknown>): unknown {
   const render = (node: unknown): unknown => {
     if (typeof node === "string") {

@@ -46,7 +46,8 @@ describe("conditions", () => {
   });
 
   it("refuses a bad path, an unknown operator and a starts_with or contains without a value", () => {
-    expect(() => cond("secrets.x", "equals", "y")).toThrow(/starts with event, change, issue, pr, webhook/);
+    expect(() => cond("agent.x", "equals", "y")).toThrow(/starts with event, change, issue, pr, webhook, owner/);
+    expect(() => cond("secrets.x", "equals", "y")).toThrow(/secrets can't be used here/);
     expect(() => cond("event.eventType", "matches", "y")).toThrow(/operator must be one of/);
     expect(() => cond("event.eventType", "starts_with", "")).toThrow(/needs a value for starts_with/);
     expect(() => cond("change.labelsAdded", "includes", "")).toThrow(/needs a value for includes/);
@@ -60,5 +61,29 @@ describe("conditions", () => {
     }] });
     expect(webhooks).toEqual([]);
     expect(errors).toEqual(['webhook "reviews" condition 2 operator must be one of equals, not_equals, starts_with, contains, includes, exists, not_exists']);
+  });
+});
+
+describe("conditions naming a path with @", () => {
+  const mine = { ...context, issue: { ...context.issue, assigneeUserId: "user-a" }, owner: { userId: "user-a" } };
+  const theirs = { ...mine, owner: { userId: "user-b" } };
+  const companyWide = { ...mine, owner: null };
+
+  it("compares with the value at the path: assigned to me", () => {
+    const assignedToMe = cond("issue.assigneeUserId", "equals", "@owner.userId");
+    expect(assignedToMe.valuePath).toEqual(["owner", "userId"]);
+    expect(holds(assignedToMe, mine)).toBe(true);
+    expect(holds(assignedToMe, theirs)).toBe(false);
+  });
+
+  it("matches nothing when the path is missing, so a company webhook's @owner never matches", () => {
+    expect(holds(cond("issue.assigneeUserId", "equals", "@owner.userId"), companyWide)).toBe(false);
+    expect(holds(cond("issue.assigneeUserId", "contains", "@owner.userId"), companyWide)).toBe(false);
+    expect(holds(cond("event.actorId", "not_equals", "@owner.userId"), companyWide)).toBe(true);
+  });
+
+  it("keeps any other value starting with @ as text, and refuses @secrets", () => {
+    expect(cond("event.payload.bodySnippet", "contains", "@channel").valuePath).toBeNull();
+    expect(() => cond("event.actorId", "equals", "@secrets.token")).toThrow(/secrets can't be used here/);
   });
 });

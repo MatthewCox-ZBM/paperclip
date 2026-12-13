@@ -1,6 +1,6 @@
 {
   "name": "@paperclipai/plugin-event-webhooks",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Posts chosen Paperclip events to webhook endpoints with a JSON body mapped from the event, its issue and the issue's pull request",
   "license": "MIT",
   "type": "module",

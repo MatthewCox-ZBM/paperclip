@@ -1,7 +1,7 @@
 import { PLUGIN_EVENT_TYPES, type PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
 import { CONDITION_OPERATORS } from "./conditions.js";
 import { DEFAULT_TIMEOUT_SECONDS, INBOUND_SHELLS, MAX_TIMEOUT_SECONDS } from "./inbound-config.js";
-import { INBOUND_ID_PATTERN } from "./settings.js";
+import { INBOUND_ID_PATTERN, PERSONAL_PAGE_ROUTE } from "./settings.js";
 
 export const PLUGIN_ID = "paperclip.event-webhooks";
 export const RETRY_JOB_KEY = "retry-deliveries";
@@ -28,26 +28,31 @@ echo "webhook $PC_WEBHOOK_NAME received request $PC_REQUEST_ID"
  * Posts Paperclip events to webhook endpoints, and runs a script when an outside system posts to a signed inbound URL.
  * Each company configures its own webhooks on the plugin's settings page: Outbound (the endpoint, the events it
  * receives, and a JSON body template filled from the event, its issue and the issue's pull request) and Inbound (the
- * script, its shell and environment variables).
+ * script, its shell and environment variables). Each signed-in member also sets up their own webhooks on the My
+ * webhooks page: issue events they can read, filled in with their own personal secrets.
  */
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.2.0",
+  version: "0.3.0",
   displayName: "Event webhooks",
-  description: "Posts the Paperclip events you choose to your own webhook endpoints, with a JSON body you map from the event, its issue and the issue's pull request; and runs your bash or PowerShell script when an outside system posts to a signed inbound URL.",
+  description: "Posts the Paperclip events you choose to your own webhook endpoints, with a JSON body you map from the event, its issue and the issue's pull request; lets each member set up their own webhooks for the issues they can read, filled in with their own secrets; and runs your bash or PowerShell script when an outside system posts to a signed inbound URL.",
   author: "Paperclip contributors",
   categories: ["automation", "connector"],
   capabilities: [
     "events.subscribe",
     "http.outbound",
     "secrets.read-ref",
+    "secrets.read-user-ref",
     "issues.read",
+    "issues.read-access",
     "plugin.state.read",
     "plugin.state.write",
     "jobs.schedule",
     "webhooks.receive",
     "instance.settings.register",
+    "ui.page.register",
+    "ui.sidebar.register",
   ],
   entrypoints: {
     worker: "./dist/worker.js",
@@ -63,6 +68,8 @@ const manifest: PaperclipPluginManifestV1 = {
   ui: {
     slots: [
       { type: "settingsPage", id: "settings", displayName: "Event webhooks", exportName: "SettingsPage" },
+      { type: "page", id: "my-webhooks", displayName: "My webhooks", exportName: "MyWebhooksPage", routePath: PERSONAL_PAGE_ROUTE },
+      { type: "sidebar", id: "my-webhooks-link", displayName: "My webhooks", exportName: "MyWebhooksSidebarLink" },
     ],
   },
   instanceConfigSchema: {
@@ -90,6 +97,7 @@ const manifest: PaperclipPluginManifestV1 = {
               title: "Conditions (optional)",
               description:
                 "Post an event only when every condition holds. Paths are the template's (event, change, issue, pr, webhook); " +
+                "a value written @<path> compares with that path's value instead of fixed text; " +
                 "values compare as text, and includes tests a list's items. A label added: event issue.updated with " +
                 "change.labelsAdded includes the label's name (an HL7 reviewer's approval: agent-approved). A PR handed to the " +
                 "reviewer: event issue.updated with event.payload.changes.status.to equals in_review.",
@@ -137,10 +145,11 @@ const manifest: PaperclipPluginManifestV1 = {
                 "JSON. A value that is only {{ path }} becomes that value with its type kept; {{ path }} inside text is inserted as text; " +
                 "{{ path ?? \"fallback\" }} gives a fallback. Paths start at event (eventId, eventType, occurredAt, actorId, actorType, " +
                 "entityId, entityType, companyId, payload), change (labelsAdded: the names of the labels the update added), issue (id, " +
-                "identifier, title, status, priority, projectId, assigneeAgentId, labels: its label names, kvLabels: its key-value " +
+                "identifier, title, status, priority, projectId, assigneeAgentId, assigneeUserId, createdByUserId, responsibleUserId, " +
+                "labels: its label names, kvLabels: its key-value " +
                 "labels, e.g. kvLabels.jira_ticket, jira_url, jira_title and jira_fix_versions, which HL7 records), " +
                 "pr (url, id, title, status, reviewState, provider) or webhook (name). issue and pr are null when the event has no issue " +
-                "or the issue has no pull request.",
+                "or the issue has no pull request. owner (a personal webhook's person) is null here, and secrets can't be used in a body.",
               default: EXAMPLE_TEMPLATE,
             },
           },
