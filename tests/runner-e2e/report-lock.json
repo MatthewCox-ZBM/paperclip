@@ -1,6 +1,6 @@
 {
-  "inputSha256": "f47176419e462f4a44b99634a85cd1cafeba926b1dd06ac97459a08e13ac8135",
-  "outputSha256": "983284b889823b2574857b82a27adeeca0564a8d287257feacbf9729aa595f19",
-  "patchSha256": "b4ace583fa41661767d24f4a51b179c73a74f2d53771c054544d731d7188cd80",
-  "basis": "Generated with the trusted master lockfile refresh. Review this offline correction and its hashes with the dependency changes."
+  "inputSha256": "b4252af3a43268775abaf047fdaac153d4ea33225c4e8b5e9eab23caa8cc9af1",
+  "outputSha256": "b4252af3a43268775abaf047fdaac153d4ea33225c4e8b5e9eab23caa8cc9af1",
+  "patchSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "basis": "Admitted by the developer on HLA-1999 (2026-12-13), after reviewing the fork lock against fef137913: it adds the plugin-arbitration, plugin-connection-pool-router and plugin-event-webhooks workspaces, resolved to workspace links and already reviewed versions, and drops one cpu line from opencode-ai@1.18.34. No correction is needed."
 }
