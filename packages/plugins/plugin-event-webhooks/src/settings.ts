@@ -3,6 +3,59 @@
  * includes this file.
  */
 
+/** One send of one event to one webhook, as a delivery log keeps it (the company's, or one person's). */
+export interface DeliveryRecord {
+  at: string;
+  webhook: string;
+  eventType: string;
+  eventId: string;
+  attempt: number;
+  ok: boolean;
+  status: number | null;
+  error: string | null;
+  /** Set when a failed attempt will be retried. */
+  retryAt: string | null;
+}
+
+/** A personal webhook as its owner edits it: the company webhook's fields, with `{{ secrets.<key> }}` for secrets. */
+export interface PersonalWebhookInput {
+  name: string;
+  enabled?: boolean;
+  url: string;
+  events: string[];
+  conditions?: Array<{ path: string; operator: string; value?: string }>;
+  headers?: Array<{ name: string; value: string }>;
+  /** Empty, or one `{{ secrets.<key> }}`. */
+  authToken?: string;
+  /** Empty, or one `{{ secrets.<key> }}`. */
+  signingSecret?: string;
+  bodyTemplate: string;
+}
+
+/** The My webhooks page's data for the signed-in person in one company (data key `personal.overview`). */
+export interface PersonalOverview {
+  webhooks: PersonalWebhookInput[];
+  /** Problems with the stored webhooks; empty unless the rules changed since they were saved. */
+  errors: string[];
+  log: DeliveryRecord[];
+  limit: number;
+  /** The events a personal webhook can receive. */
+  events: string[];
+  /** The condition operators. */
+  operators: string[];
+}
+
+/** The answer to a save of personal webhooks (action `personal.save`). Nothing is saved when `errors` isn't empty. */
+export interface PersonalSaveResult {
+  saved: boolean;
+  errors: string[];
+}
+
+/** The answer to a test send (action `personal.test`). */
+export interface PersonalTestResult {
+  record: DeliveryRecord;
+}
+
 /** One finished run of an inbound webhook's script, as the settings page shows it. */
 export interface InboundRun {
   requestId: string;
@@ -32,6 +85,9 @@ export interface InboundOverview {
     runs: InboundRun[];
   }>;
 }
+
+/** The My webhooks page's route in each company: /<company>/my-webhooks. */
+export const PERSONAL_PAGE_ROUTE = "my-webhooks";
 
 /** The settings each tab of the settings page shows and saves. */
 export const OUTBOUND_FIELDS = ["webhooks"] as const;

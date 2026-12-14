@@ -69,7 +69,8 @@ describe("event webhooks", () => {
       pullRequest: PR_URL,
       issue: {
         id: "iss-1", identifier: "HLA-1077", title: "qa-76 delivery Open button", status: "in_review", priority: "medium",
-        projectId: null, assigneeAgentId: null, labels: [], kvLabels: {},
+        projectId: null, assigneeAgentId: null, assigneeUserId: null, createdByUserId: null, responsibleUserId: null,
+        labels: [], kvLabels: {},
       },
     });
     const log = harness.getState(logKey(COMPANY)) as DeliveryRecord[];

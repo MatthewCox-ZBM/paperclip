@@ -1551,6 +1551,8 @@ export const PLUGIN_CAPABILITIES = [
   "execution.workspaces.read",
   "workspaces.manage",
   "issues.read",
+  // Ask whether a company member can read an issue (personal webhooks, per-user notifications).
+  "issues.read-access",
   "issue.relations.read",
   "issue.subtree.read",
   "issue.comments.read",
@@ -1632,6 +1634,8 @@ export const PLUGIN_CAPABILITIES = [
   "api.routes.register",
   "http.outbound",
   "secrets.read-ref",
+  // Read a member's own value for a personal secret slot, only while that member grants it to the plugin.
+  "secrets.read-user-ref",
   "environment.drivers.register",
   "local.folders",
   // Agent Tools

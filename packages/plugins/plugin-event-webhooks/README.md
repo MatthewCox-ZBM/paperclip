@@ -3,6 +3,9 @@
 Posts the Paperclip events you choose to your own webhook endpoints (**outbound**). Each webhook has a URL, the events
 it receives, and a JSON body template filled from the event, its issue and the issue's pull request.
 
+Lets each signed-in member set up their own webhooks for the issues they can read, filled in with their own Paperclip
+secrets (**personal**). See [Personal webhooks](#personal-webhooks).
+
 Runs your bash or PowerShell script when an outside system posts JSON to a signed URL (**inbound**). See
 [Inbound webhooks](#inbound-webhooks).
 
@@ -35,8 +38,12 @@ A condition tests the value at a path (the same paths as templates) with an oper
 `starts_with`, `contains` (all comparing the value as text: numbers and booleans as written, objects as JSON, missing
 or null as the empty string), `includes` (the value is a list and one of its items, as text, equals the condition's
 value), `exists` or `not_exists`. A webhook posts an event only when all its conditions hold.
-Conditions on `event` alone are tested first, so a busy event such as `issue.updated` costs no issue or pull request
-lookup for the webhooks it doesn't match.
+Conditions on `event`, `webhook` and `owner` alone are tested first, so a busy event such as `issue.updated` costs no
+issue or pull request lookup for the webhooks it doesn't match.
+
+A value written `@<path>`, such as `@owner.userId`, compares with the value at that path instead of fixed text. When
+that path is missing or null, `equals`, `starts_with`, `contains` and `includes` don't hold and `not_equals` does, so
+`@owner.userId` never matches on a company webhook, whose `owner` is null. Any other value starting with `@` is text.
 
 An `issue.updated` event's payload holds the update's fields, `changes` (each changed field as `{ from, to }`) and
 `_previous`; an `issue.comment.created` event's holds `bodySnippet`, the comment's first 120 characters.
@@ -79,6 +86,12 @@ The template is filled in as a JSON tree, never as text, so the body is always v
 | `issue` | `id`, `identifier`, `title`, `status`, `priority`, `projectId`, `assigneeAgentId`, `labels` (the names of its labels), `kvLabels` (its key-value labels; an HL7 item's issue has `kvLabels.jira_ticket`, its Jira key or `NOJIRA`, and, for a real key, `kvLabels.jira_url`, `kvLabels.jira_title` and `kvLabels.jira_fix_versions` (comma-separated); a label the issue lacks reads as missing, so use `{{ issue.kvLabels.jira_url ?? "" }}`); `null` when the event has no issue |
 | `pr` | `url`, `id`, `title`, `status`, `reviewState`, `provider`; `null` when the issue has no pull request |
 | `webhook` | `name` |
+| `owner` | `userId`: the person a personal webhook belongs to; `null` on a company webhook |
+
+`issue` also has `assigneeUserId`, `createdByUserId` and `responsibleUserId`: the people the issue names.
+
+`secrets.*` can't be used in a body template or a condition: a failed delivery's body is kept as rendered in plugin
+state for its retries, so a secret in it would be stored as plain text. Saving one is refused.
 
 An event's issue is its own entity for issue events and `payload.issueId` for others (a run's events carry the run's
 issue there). `pr` is the issue's first `pull_request` work product, primary first: whatever records the issue's pull
@@ -101,10 +114,45 @@ such as a Bitbucket pull request's page. `issue` and `pr` are looked up only whe
 To verify a signature, compute `HMAC-SHA256(secret, raw request body)` as hex and compare it with the header after
 `sha256=`.
 
+## Personal webhooks
+
+Each signed-in member has a **My webhooks** page in each company they belong to (a link in the sidebar, at
+`/<company>/my-webhooks`). There they set up their own webhooks with the company webhooks' fields. Only they can see or
+change them: the page's data and actions act for the member the host names, never for one the page names.
+
+- **Events:** issue events only (`issue.*`). Before each send, and again before each retry, the plugin asks the host
+  whether the member can read the issue (`ctx.issues.canUserRead`, capability `issues.read-access`), by the rules the
+  host applies when they open it: active membership, private tasks, projects and channels. If they can't, or have left
+  the company, nothing is sent and the retry is dropped.
+- **Secrets:** the URL, header values, bearer token and signing secret may hold `{{ secrets.<key> }}`, the key of one
+  of the company's personal secret slots (Company settings, Secrets). Each send reads the owner's own value
+  (`ctx.secrets.resolveUserSecret`, capability `secrets.read-user-ref`), so two members using the same slot each send
+  with their own value. The value is read at each attempt and never stored. The bearer token and signing secret must
+  each be exactly one `{{ secrets.<key> }}`; typed-in text is refused, since plugin state isn't encrypted.
+- **Grants:** the host gives the plugin a member's value only while that member grants it, slot by slot. The "Your
+  secrets" section of the page shows each slot, whether the member stored a value, and a Grant or Revoke button. Only
+  the member can grant or revoke (`/api/companies/:companyId/plugins/:pluginId/me/secret-grants`), and each change is
+  in the activity log. A revoked grant stops every send and retry that uses it; such a failure isn't retried.
+- **The body** never holds a secret (see Body templates).
+- **Conditions about the person:** "assigned to me" is `issue.assigneeUserId` equals `@owner.userId`; "not my own
+  action" is `event.actorId` not_equals `@owner.userId`.
+- **Test:** "Send test" posts one sample event (no real issue, `payload: { "test": true }`) to a saved webhook with the
+  member's own secrets, and records it in their log without a retry.
+- **Storage:** company-scoped plugin state, keyed by member: `personal-webhooks:<userId>`, `personal-log:<userId>` (last
+  100 attempts) and `personal-webhook-owners`; failed deliveries wait in the company's `pending-deliveries` with their
+  owner and issue.
+
+A private issue's events reach a member who can read it, but `issue` in their template is `null`: the plugin itself
+isn't a member, and the host doesn't let it read private issues. Use `event.payload` for such events.
+
 ## Limits
 
 - Core events only; plugin events (`plugin.<id>.<name>`) aren't offered yet.
 - Public endpoints only (see Endpoint URL).
+- At most 10 personal webhooks per member and company.
+- Personal webhooks' retries, like company webhooks', run only in a company whose plugin settings have been saved once:
+  the retry job can act only for such a company. An instance admin saves the settings page once for a new company.
+- A member's personal secret reads are limited to 30 a minute per company: a send reads each slot it names once.
 
 ## Inbound webhooks
 

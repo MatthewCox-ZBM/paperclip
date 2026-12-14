@@ -6,6 +6,6 @@
     "lib": ["ES2022", "DOM"],
     "types": []
   },
-  "include": ["src/ui", "src/settings.ts"],
+  "include": ["src/ui", "src/settings.ts", "src/secret-text.ts"],
   "exclude": ["dist", "node_modules"]
 }

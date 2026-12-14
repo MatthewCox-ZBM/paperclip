@@ -1207,6 +1207,7 @@ export type {
   PluginMigrationRecord,
   PluginStateRecord,
   PluginConfig,
+  PluginUserSecretSlot,
   PluginCompanySettings,
   PluginEntityRecord,
   PluginEntityQuery,

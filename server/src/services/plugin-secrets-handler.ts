@@ -1,6 +1,7 @@
 /**
  * Plugin secrets host-side handler. Plugin workers may resolve shared
- * `secret_ref` config bindings only with an explicit company context.
+ * `secret_ref` config bindings only with an explicit company context, and a
+ * member's personal secret only while that member grants it to the plugin.
  */
 
 import { and, eq } from "drizzle-orm";
@@ -14,6 +15,7 @@ import {
   readConfigValueAtPath,
 } from "./json-schema-secret-refs.js";
 import { secretService } from "./secrets.js";
+import { pluginUserSecretGrantService } from "./plugin-user-secret-grants.js";
 import { unprocessable } from "../errors.js";
 
 // ---------------------------------------------------------------------------
@@ -146,8 +148,22 @@ export interface PluginSecretsHandlerOptions {
   pluginId: string;
 }
 
+export interface PluginUserSecretResolveParams {
+  companyId: string;
+  /** The company member whose own value is read. */
+  userId: string;
+  /** The personal secret slot's key (`user_secret_definitions.key`). */
+  key: string;
+}
+
 export interface PluginSecretsService {
   resolve(params: PluginSecretsResolveParams): Promise<string>;
+  /**
+   * A member's own value of one personal secret slot. Refused unless the member is an active member of the company,
+   * the plugin isn't disabled for it, the slot is active and the member's grant of it to this plugin is active. The
+   * read is recorded like an agent's, with the member as the responsible user.
+   */
+  resolveUserSecret(params: PluginUserSecretResolveParams): Promise<string>;
 }
 
 function createRateLimiter(maxAttempts: number, windowMs: number) {
@@ -171,6 +187,8 @@ export function createPluginSecretsHandler(
 ): PluginSecretsService {
   const { db, pluginId } = options;
   const rateLimiter = createRateLimiter(30, 60_000);
+  const userRateLimiter = createRateLimiter(30, 60_000);
+  const grants = pluginUserSecretGrantService(db);
 
   async function lookupBinding(input: {
     companyId: string;
@@ -258,6 +276,45 @@ export function createPluginSecretsHandler(
           pluginId,
         },
       });
+    },
+
+    async resolveUserSecret(params: PluginUserSecretResolveParams): Promise<string> {
+      const companyId = requireCompanyId(params.companyId);
+      const userId = typeof params.userId === "string" ? params.userId.trim() : "";
+      const key = typeof params.key === "string" ? params.key.trim() : "";
+      if (!userId) throw unprocessable("userId is required for a personal secret");
+      if (!key) throw unprocessable("key is required for a personal secret");
+
+      // Each member's reads have their own budget, so one busy member can't exhaust another's.
+      if (!userRateLimiter.check(`${companyId}:${pluginId}:${userId}`)) {
+        const err = new Error("Rate limit exceeded for personal secret resolution");
+        err.name = "RateLimitExceededError";
+        throw err;
+      }
+
+      const definition = await grants.readableDefinition({ companyId, pluginId, userId }, key);
+      if (!definition) {
+        throw unprocessable(`Personal secret "${key}" isn't granted to plugin:${pluginId} by this member`, {
+          code: "user_secret_grant_missing",
+        });
+      }
+      const consumer = {
+        consumerType: "plugin_worker" as const,
+        consumerId: pluginId,
+        responsibleUserId: userId,
+        actorType: "plugin" as const,
+        actorId: pluginId,
+        pluginId,
+      };
+      const resolution = await secretService(db).resolveUserSecretValue(
+        companyId,
+        { definitionId: definition.id, responsibleUserId: userId, required: true },
+        consumer,
+      );
+      if (!resolution) {
+        throw unprocessable(`Personal secret "${key}" has no value for this member`, { code: "user_secret_missing" });
+      }
+      return resolution.value;
     },
   };
 }

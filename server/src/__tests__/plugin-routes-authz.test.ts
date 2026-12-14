@@ -850,7 +850,36 @@ describe("plugin tool and bridge authz", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it("forwards authorized bridge company scope to the plugin worker", async () => {
+  it("forwards authorized bridge company scope and the signed-in actor to the plugin worker's data handler", async () => {
+    readyPlugin();
+    const call = vi.fn().mockResolvedValue({ ok: true });
+    const { app } = await createApp(boardActor({ runId: runA }), {}, {
+      bridgeDeps: {
+        workerManager: { call },
+      },
+    });
+
+    const res = await request(app)
+      .post(`/api/plugins/${pluginId}/data/health`)
+      .send({ companyId: companyA, params: { view: "compact", userId: "spoofed-user" } });
+
+    expect(res.status).toBe(200);
+    expect(call).toHaveBeenCalledWith(pluginId, "getData", {
+      key: "health",
+      companyId: companyA,
+      params: { view: "compact", userId: "spoofed-user" },
+      actorContext: {
+        type: "user",
+        userId: "user-1",
+        agentId: null,
+        runId: runA,
+        companyId: companyA,
+      },
+      renderEnvironment: null,
+    });
+  });
+
+  it("gives the legacy data bridge the same signed-in actor", async () => {
     readyPlugin();
     const call = vi.fn().mockResolvedValue({ ok: true });
     const { app } = await createApp(boardActor(), {}, {
@@ -860,16 +889,14 @@ describe("plugin tool and bridge authz", () => {
     });
 
     const res = await request(app)
-      .post(`/api/plugins/${pluginId}/data/health`)
-      .send({ companyId: companyA, params: { view: "compact" } });
+      .post(`/api/plugins/${pluginId}/bridge/data`)
+      .send({ key: "health", companyId: companyA });
 
     expect(res.status).toBe(200);
-    expect(call).toHaveBeenCalledWith(pluginId, "getData", {
+    expect(call).toHaveBeenCalledWith(pluginId, "getData", expect.objectContaining({
       key: "health",
-      companyId: companyA,
-      params: { view: "compact" },
-      renderEnvironment: null,
-    });
+      actorContext: expect.objectContaining({ type: "user", userId: "user-1", companyId: companyA }),
+    }));
   });
 
   it("allows omitted-company bridge calls for instance admins as global plugin actions", async () => {

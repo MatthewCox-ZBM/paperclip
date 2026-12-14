@@ -486,3 +486,42 @@ describe("project Git credentials", () => {
     expect(resolveGitCredential).toHaveBeenCalledWith(params, context);
   });
 });
+
+describe("createHostClientHandlers personal secrets and member access", () => {
+  const services = () => ({
+    secrets: { resolveUser: vi.fn(async () => "member-value") },
+    issues: { canUserRead: vi.fn(async () => true) },
+  }) as unknown as HostServices & {
+    secrets: { resolveUser: ReturnType<typeof vi.fn> };
+    issues: { canUserRead: ReturnType<typeof vi.fn> };
+  };
+  const context = { invocationScope: { companyId: "company-a" } };
+  const userSecret = { companyId: "company-a", userId: "user-1", key: "slack_webhook_url" };
+  const access = { companyId: "company-a", issueId: "issue-1", userId: "user-1" };
+
+  it("needs secrets.read-user-ref and issues.read-access, not the plain secret and issue capabilities", async () => {
+    const host = services();
+    const handlers = createHostClientHandlers({ pluginId: "paperclip.test", capabilities: ["secrets.read-ref", "issues.read"], services: host });
+
+    await expect(handlers["secrets.resolveUser"](userSecret, context)).rejects.toBeInstanceOf(CapabilityDeniedError);
+    await expect(handlers["issues.canUserRead"](access, context)).rejects.toBeInstanceOf(CapabilityDeniedError);
+    expect(host.secrets.resolveUser).not.toHaveBeenCalled();
+    expect(host.issues.canUserRead).not.toHaveBeenCalled();
+  });
+
+  it("answers only for the invocation's company", async () => {
+    const host = services();
+    const handlers = createHostClientHandlers({
+      pluginId: "paperclip.test", capabilities: ["secrets.read-user-ref", "issues.read-access"], services: host,
+    });
+
+    await expect(handlers["secrets.resolveUser"](userSecret, context)).resolves.toBe("member-value");
+    await expect(handlers["issues.canUserRead"](access, context)).resolves.toBe(true);
+    await expect(handlers["secrets.resolveUser"]({ ...userSecret, companyId: "company-b" }, context))
+      .rejects.toBeInstanceOf(InvocationScopeDeniedError);
+    await expect(handlers["issues.canUserRead"]({ ...access, companyId: "company-b" }, context))
+      .rejects.toBeInstanceOf(InvocationScopeDeniedError);
+    expect(host.secrets.resolveUser).toHaveBeenCalledTimes(1);
+    expect(host.issues.canUserRead).toHaveBeenCalledTimes(1);
+  });
+});

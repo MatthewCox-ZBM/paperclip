@@ -395,7 +395,10 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
   const eventHandlers: EventRegistration[] = [];
   const jobHandlers = new Map<string, (job: PluginJobContext) => Promise<void>>();
   const launcherRegistrations = new Map<string, PluginLauncherRegistration>();
-  const dataHandlers = new Map<string, (params: Record<string, unknown>) => Promise<unknown>>();
+  const dataHandlers = new Map<
+    string,
+    (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>
+  >();
   const actionHandlers = new Map<
     string,
     (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>
@@ -724,6 +727,14 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             configPath: options.configPath,
           });
         },
+
+        async resolveUserSecret(input): Promise<string> {
+          return callHost("secrets.resolveUser", {
+            companyId: input.companyId,
+            userId: input.userId,
+            key: input.key,
+          });
+        },
       },
 
       environmentTasks: {
@@ -935,6 +946,10 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
 
         async get(issueId: string, companyId: string) {
           return callHost("issues.get", { issueId, companyId });
+        },
+
+        async canUserRead(issueId: string, companyId: string, userId: string) {
+          return callHost("issues.canUserRead", { issueId, companyId, userId });
         },
 
         async create(input) {
@@ -1468,7 +1483,10 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
       },
 
       data: {
-        register(key: string, handler: (params: Record<string, unknown>) => Promise<unknown>): void {
+        register(
+          key: string,
+          handler: (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>,
+        ): void {
           dataHandlers.set(key, handler);
         },
       },
@@ -2176,11 +2194,14 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
     if (!handler) {
       throw new Error(`No data handler registered for key "${params.key}"`);
     }
-    return handler({
-      ...params.params,
-      ...(params.companyId === undefined ? {} : { companyId: params.companyId }),
-      ...(params.renderEnvironment === undefined ? {} : { renderEnvironment: params.renderEnvironment }),
-    });
+    return handler(
+      {
+        ...params.params,
+        ...(params.companyId === undefined ? {} : { companyId: params.companyId }),
+        ...(params.renderEnvironment === undefined ? {} : { renderEnvironment: params.renderEnvironment }),
+      },
+      bridgeContextFromParams(params),
+    );
   }
 
   function stringOrNull(value: unknown): string | null {
@@ -2191,7 +2212,8 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
     return value === "user" || value === "agent" || value === "system" ? value : "system";
   }
 
-  function actionContextFromParams(params: PerformActionParams): PluginPerformActionContext {
+  /** The host-resolved actor of a data or action bridge call; a call without one reads as `system`. */
+  function bridgeContextFromParams(params: GetDataParams | PerformActionParams): PluginPerformActionContext {
     const rawActor = params.actorContext && typeof params.actorContext === "object"
       ? params.actorContext
       : null;
@@ -2219,7 +2241,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         ...(params.companyId === undefined ? {} : { companyId: params.companyId }),
         ...(params.renderEnvironment === undefined ? {} : { renderEnvironment: params.renderEnvironment }),
       },
-      actionContextFromParams(params),
+      bridgeContextFromParams(params),
     );
   }
 

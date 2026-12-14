@@ -470,6 +470,7 @@ Declare in `manifest.capabilities`. Grouped by scope:
 | | `projects.read` |
 | | `project.workspaces.read` |
 | | `issues.read` |
+| | `issues.read-access` |
 | | `issue.comments.read` |
 | | `issue.documents.read` |
 | | `issue.relations.read` |
@@ -514,6 +515,7 @@ Declare in `manifest.capabilities`. Grouped by scope:
 | | `api.routes.register` |
 | | `http.outbound` |
 | | `secrets.read-ref` |
+| | `secrets.read-user-ref` |
 | | `environment.drivers.register` |
 | | `local.folders` |
 | **Agent** | `agent.tools.register` |
@@ -816,6 +818,39 @@ export function SyncStatusWidget({ context }: PluginWidgetProps) {
   );
 }
 ```
+
+#### Personal secrets and member access
+
+A plugin that acts for one person, such as a personal notification, has three host calls:
+
+- **Who is asking:** a data handler, like an action handler, gets the host's actor as its second argument:
+  `ctx.data.register(key, async (params, { actor, companyId }) => ...)`. `actor.userId` is the signed-in user; never
+  take a user id from `params`.
+- **A member's own secret:** `ctx.secrets.resolveUserSecret({ companyId, userId, key })` (capability
+  `secrets.read-user-ref`) returns that member's value of the company's personal secret slot `key`, only while they are
+  an active member and have granted this plugin that slot. Each read is recorded with the member as the responsible
+  user. Read it at use time; never cache, log or store it.
+- **Whether a member can read an issue:** `ctx.issues.canUserRead(issueId, companyId, userId)` (capability
+  `issues.read-access`) applies the host's own read rules (membership, private tasks, projects and channels). Ask it
+  before telling a person about an issue.
+
+The member grants or revokes a slot from your page with `usePluginUserSecretGrants()`:
+
+```tsx
+import { usePluginUserSecretGrants } from "@paperclipai/plugin-sdk/ui";
+
+export function MySecrets() {
+  const slots = usePluginUserSecretGrants();
+  return slots.data?.map((slot) => (
+    <button key={slot.key} onClick={() => (slot.granted ? slots.revoke(slot.key) : slots.grant(slot.key))}>
+      {slot.name}: {slot.hasValue ? "stored" : "not stored"}, {slot.granted ? "granted" : "not granted"}
+    </button>
+  ));
+}
+```
+
+The host changes only the signed-in member's own grants; the worker can't grant itself anything. The test harness has
+`seed({ userSecrets, issueAccess })` for both calls, and `getData(key, params, { actor, companyId })`.
 
 #### `usePluginAction(key)`
 

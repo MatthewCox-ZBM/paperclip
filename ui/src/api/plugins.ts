@@ -18,6 +18,7 @@ import type {
   PluginRecord,
   PluginConfig,
   PluginStatus,
+  PluginUserSecretSlot,
 } from "@paperclipai/shared";
 import { api } from "./client";
 
@@ -513,4 +514,21 @@ export const pluginsApi = {
       params,
       renderEnvironment: renderEnvironment ?? undefined,
     }),
+
+  /** The signed-in member's personal secret slots for a plugin, with their value and grant status (never values). */
+  listMySecretGrants: (companyId: string, pluginId: string) =>
+    api.get<PluginUserSecretSlot[]>(`/companies/${companyId}/plugins/${encodeURIComponent(pluginId)}/me/secret-grants`),
+
+  /** Grant the plugin the use of the signed-in member's value for one slot. */
+  grantMySecret: (companyId: string, pluginId: string, key: string) =>
+    api.put<PluginUserSecretSlot>(
+      `/companies/${companyId}/plugins/${encodeURIComponent(pluginId)}/me/secret-grants/${encodeURIComponent(key)}`,
+      {},
+    ),
+
+  /** Revoke the signed-in member's grant of one slot to the plugin. */
+  revokeMySecret: (companyId: string, pluginId: string, key: string) =>
+    api.delete<PluginUserSecretSlot>(
+      `/companies/${companyId}/plugins/${encodeURIComponent(pluginId)}/me/secret-grants/${encodeURIComponent(key)}`,
+    ),
 };

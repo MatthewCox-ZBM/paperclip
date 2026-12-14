@@ -25,7 +25,7 @@ describe("placeholders", () => {
   });
 
   it("refuses a path outside the roots, a malformed path and a fallback that isn't JSON", () => {
-    expect(() => parsePlaceholder("secrets.token")).toThrow(/starts with event, change, issue, pr, webhook/);
+    expect(() => parsePlaceholder("agent.token")).toThrow(/starts with event, change, issue, pr, webhook, owner/);
     expect(() => parsePlaceholder("event..payload")).toThrow(TemplateError);
     expect(() => parsePlaceholder("event.payload['x']")).toThrow(TemplateError);
     expect(() => parsePlaceholder("pr.url ?? none")).toThrow(/must be a JSON value/);
@@ -108,5 +108,13 @@ describe("renderTemplate", () => {
   it("copies keys and non-string values as written", () => {
     expect(render('{ "static": 1, "flag": false, "list": [1, "{{ webhook.name }}"], "obj": { "k": null } }'))
       .toEqual({ static: 1, flag: false, list: [1, "teams"], obj: { k: null } });
+  });
+});
+
+describe("secrets in a body", () => {
+  it("refuses secrets.* anywhere in a body template, a slot key with a dash included", () => {
+    expect(() => compileTemplate('{ "token": "{{ secrets.slack_token }}" }')).toThrow(/secrets can't be used here/);
+    expect(() => compileTemplate('{ "text": "key {{ secrets.ntfy-token }}" }')).toThrow(/secrets can't be used here/);
+    expect(() => compileTemplate('{ "who": "{{ owner.userId }}" }')).not.toThrow();
   });
 });

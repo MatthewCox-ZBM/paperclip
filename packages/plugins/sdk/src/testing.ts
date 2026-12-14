@@ -112,6 +112,28 @@ export interface TestHarnessPerformActionOptions {
   companyId?: string | null;
 }
 
+/**
+ * One member's own value of a personal secret slot, for `ctx.secrets.resolveUserSecret`. The harness returns it only
+ * while `granted` is true and the member is an active `accessMembers` member of the company, as the host does.
+ */
+export interface TestHarnessUserSecret {
+  companyId: string;
+  userId: string;
+  key: string;
+  value: string;
+  granted: boolean;
+}
+
+/**
+ * Overrides `ctx.issues.canUserRead` for one member and issue. Without one, an active `accessMembers` member of the
+ * issue's company can read it; use `canRead: false` for a private issue the member can't see.
+ */
+export interface TestHarnessIssueAccess {
+  issueId: string;
+  userId: string;
+  canRead: boolean;
+}
+
 export interface TestHarness {
   /** Fully-typed in-memory plugin context passed to `plugin.setup(ctx)`. */
   ctx: PluginContext;
@@ -134,14 +156,21 @@ export interface TestHarness {
     executionWorkspaces?: PluginExecutionWorkspaceMetadata[];
     accessMembers?: PluginAccessMember[];
     principalGrants?: PrincipalPermissionGrant[];
+    /** Members' personal secret values for `ctx.secrets.resolveUserSecret`; a later row for the same slot replaces it. */
+    userSecrets?: TestHarnessUserSecret[];
+    /** Per-member read overrides for `ctx.issues.canUserRead`. */
+    issueAccess?: TestHarnessIssueAccess[];
   }): void;
   setConfig(config: Record<string, unknown>): void;
   /** Dispatch a host or plugin event to registered handlers. */
   emit(eventType: PluginEventType | `plugin.${string}`, payload: unknown, base?: Partial<PluginEvent>): Promise<void>;
   /** Execute a previously-registered scheduled job handler. */
   runJob(jobKey: string, partial?: Partial<PluginJobContext>): Promise<void>;
-  /** Invoke a `ctx.data.register(...)` handler by key. */
-  getData<T = unknown>(key: string, params?: Record<string, unknown>): Promise<T>;
+  /**
+   * Invoke a `ctx.data.register(...)` handler by key. `options` sets the host actor context and company scope, as for
+   * `performAction`.
+   */
+  getData<T = unknown>(key: string, params?: Record<string, unknown>, options?: TestHarnessPerformActionOptions): Promise<T>;
   /** Invoke a `ctx.actions.register(...)` handler by key. */
   performAction<T = unknown>(
     key: string,
@@ -625,7 +654,16 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
   const events: EventRegistration[] = [];
   const jobs = new Map<string, (job: PluginJobContext) => Promise<void>>();
   const launchers = new Map<string, PluginLauncherRegistration>();
-  const dataHandlers = new Map<string, (params: Record<string, unknown>) => Promise<unknown>>();
+  const dataHandlers = new Map<
+    string,
+    (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>
+  >();
+  const userSecrets = new Map<string, TestHarnessUserSecret>();
+  const issueAccess = new Map<string, boolean>();
+  const userSecretKey = (companyId: string, userId: string, key: string) => JSON.stringify([companyId, userId, key]);
+  const isActiveMember = (companyId: string, userId: string) => [...accessMembers.values()].some((member) =>
+    member.companyId === companyId && member.principalType === "user" && member.principalId === userId
+    && member.status === "active");
   const actionHandlers = new Map<
     string,
     (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>
@@ -997,6 +1035,14 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       async resolve(secretRef) {
         requireCapability(manifest, capabilitySet, "secrets.read-ref");
         return `resolved:${secretRef}`;
+      },
+      async resolveUserSecret(input) {
+        requireCapability(manifest, capabilitySet, "secrets.read-user-ref");
+        const secret = userSecrets.get(userSecretKey(input.companyId, input.userId, input.key));
+        if (!secret?.granted || !isActiveMember(input.companyId, input.userId)) {
+          throw new Error(`Personal secret "${input.key}" isn't granted to this plugin by this member`);
+        }
+        return secret.value;
       },
     },
     activity: {
@@ -1707,6 +1753,11 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         requireCapability(manifest, capabilitySet, "issues.read");
         const issue = issues.get(issueId);
         return isInCompany(issue, companyId) ? issue : null;
+      },
+      async canUserRead(issueId, companyId, userId) {
+        requireCapability(manifest, capabilitySet, "issues.read-access");
+        if (!isInCompany(issues.get(issueId), companyId) || !isActiveMember(companyId, userId)) return false;
+        return issueAccess.get(JSON.stringify([issueId, userId])) ?? true;
       },
       async create(input) {
         requireCapability(manifest, capabilitySet, "issues.create");
@@ -2744,6 +2795,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       }
       for (const row of input.executionWorkspaces ?? []) executionWorkspaces.set(row.id, row);
       for (const row of input.accessMembers ?? []) accessMembers.set(row.id, row);
+      for (const row of input.userSecrets ?? []) userSecrets.set(userSecretKey(row.companyId, row.userId, row.key), { ...row });
+      for (const row of input.issueAccess ?? []) issueAccess.set(JSON.stringify([row.issueId, row.userId]), row.canRead);
       for (const row of input.principalGrants ?? []) {
         const list = principalGrants.get(principalGrantsKey(row.companyId, row.principalType, row.principalId)) ?? [];
         list.push(row);
@@ -2786,10 +2839,11 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         scheduledAt: partial.scheduledAt ?? new Date().toISOString(),
       });
     },
-    async getData<T = unknown>(key: string, params: Record<string, unknown> = {}) {
+    async getData<T = unknown>(key: string, params: Record<string, unknown> = {}, options?: TestHarnessPerformActionOptions) {
       const handler = dataHandlers.get(key);
       if (!handler) throw new Error(`No data handler registered for '${key}'`);
-      return await handler(params) as T;
+      const context = actionContextFor(params, options);
+      return await handler(paramsWithHostCompanyScope(params, context, options), context) as T;
     },
     async performAction<T = unknown>(
       key: string,

@@ -9,6 +9,12 @@ export interface IssueSummary {
   priority: string;
   projectId: string | null;
   assigneeAgentId: string | null;
+  /** The person the issue is assigned to, when a person holds it. */
+  assigneeUserId: string | null;
+  /** The person who created the issue, when a person did. */
+  createdByUserId: string | null;
+  /** The person responsible for the issue: whoever started its work, passed down to its subtasks. */
+  responsibleUserId: string | null;
   /** The names of the issue's labels now, e.g. ["pr-open", "ci-green"]. */
   labels: string[];
   /**
@@ -71,6 +77,9 @@ export function summarizeIssue(issue: Issue | null): IssueSummary | null {
     priority: issue.priority,
     projectId: issue.projectId ?? null,
     assigneeAgentId: issue.assigneeAgentId ?? null,
+    assigneeUserId: issue.assigneeUserId ?? null,
+    createdByUserId: issue.createdByUserId ?? null,
+    responsibleUserId: issue.responsibleUserId ?? null,
     labels: (issue.labels ?? []).map((label) => label.name),
     kvLabels: { ...(issue.kvLabels ?? {}) },
   };

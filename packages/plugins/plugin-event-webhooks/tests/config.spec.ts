@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readWebhooks } from "../src/config.js";
+import { PERSONAL_EVENT_TYPES, PERSONAL_WEBHOOK_LIMIT, readPersonalWebhooks, readWebhooks } from "../src/config.js";
 
 const valid = {
   name: "teams",
@@ -37,7 +37,7 @@ describe("readWebhooks", () => {
       'webhook "teams" url must be http or https, not ftp:',
       'webhook "teams" has the same name as another webhook',
       'webhook "bad-events" "nope.event" isn\'t a Paperclip event type',
-      expect.stringMatching(/^webhook "bad-template" template: .*starts with event, change, issue, pr, webhook/),
+      expect.stringMatching(/^webhook "bad-template" template: .*secrets can't be used here/),
       'webhook "no-events" needs at least one event',
     ]));
   });
@@ -64,6 +64,60 @@ describe("readWebhooks", () => {
       webhooks: [{ ...valid, enabled: false, headers: [{ name: "X-Team", value: "hl7" }], signingSecret: { type: "secret_ref", secretId: "sec-2" } }],
     });
     expect(errors).toEqual([]);
-    expect(webhooks[0]).toMatchObject({ enabled: false, headers: [{ name: "X-Team", value: "hl7" }], signingSecret: { secretId: "sec-2" } });
+    expect(webhooks[0]).toMatchObject({
+      enabled: false, headers: [{ name: "X-Team", value: "hl7" }], signingSecret: { kind: "company", ref: { secretId: "sec-2" } }, owner: null,
+    });
+  });
+});
+
+describe("readPersonalWebhooks", () => {
+  const personal = (overrides: Record<string, unknown> = {}) => ({
+    name: "mine", url: "{{ secrets.slack_webhook_url }}", events: ["issue.updated"], bodyTemplate: '{ "text": "{{ issue.title }}" }',
+    ...overrides,
+  });
+
+  it("reads a personal webhook whose URL, header, bearer token and signing secret name the owner's secrets", () => {
+    const { webhooks, errors } = readPersonalWebhooks([personal({
+      headers: [{ name: "X-Topic", value: "topic-{{ secrets.ntfy-topic }}" }],
+      authToken: "{{ secrets.ntfy_token }}",
+      signingSecret: " {{ secrets.signing.key }} ",
+    })], "user-a");
+    expect(errors).toEqual([]);
+    expect(webhooks[0]).toMatchObject({
+      owner: "user-a", url: "{{ secrets.slack_webhook_url }}",
+      authToken: { kind: "personal", key: "ntfy_token" }, signingSecret: { kind: "personal", key: "signing.key" },
+    });
+  });
+
+  it("refuses a secret in the body, a plain-text token, a non-issue event and a stray placeholder", () => {
+    const { webhooks, errors } = readPersonalWebhooks([
+      personal({ name: "body", bodyTemplate: '{ "token": "{{ secrets.slack_webhook_url }}" }' }),
+      personal({ name: "token", authToken: "xoxb-typed-in" }),
+      personal({ name: "events", events: ["issue.updated", "agent.run.finished"] }),
+      personal({ name: "url", url: "https://hooks.example.com/{{ issue.id }}" }),
+      personal({ name: "plain", url: "hooks.example.com/{{ secrets.path }}" }),
+    ], "user-a");
+    expect(webhooks).toEqual([]);
+    expect(errors).toEqual([
+      expect.stringMatching(/^webhook "body" template: .*secrets can't be used here/),
+      'webhook "token" authToken must be a single {{ secrets.<key> }}: a token typed in would be stored unencrypted',
+      'webhook "events" "agent.run.finished" isn\'t an issue event; a personal webhook receives issue events only',
+      'webhook "url" url can hold only {{ secrets.<key> }} placeholders',
+      'webhook "plain" url must start with http:// or https://, or be a single {{ secrets.<key> }}',
+    ]);
+  });
+
+  it("accepts issue events only, and at most the limit", () => {
+    expect(PERSONAL_EVENT_TYPES.length).toBeGreaterThan(0);
+    expect(PERSONAL_EVENT_TYPES.every((type) => type.startsWith("issue."))).toBe(true);
+    const many = Array.from({ length: PERSONAL_WEBHOOK_LIMIT + 1 }, (_, i) => personal({ name: `hook-${i}` }));
+    const { webhooks, errors } = readPersonalWebhooks(many, "user-a");
+    expect(webhooks).toHaveLength(PERSONAL_WEBHOOK_LIMIT);
+    expect(errors).toEqual([`a person can have at most ${PERSONAL_WEBHOOK_LIMIT} webhooks; remove 1`]);
+  });
+
+  it("keeps company webhooks to company secrets: a typed-in token is refused there too", () => {
+    const { errors } = readWebhooks({ webhooks: [{ ...personal(), url: "https://hooks.example.com/x", authToken: "{{ secrets.ntfy_token }}" }] });
+    expect(errors).toEqual(['webhook "mine" authToken must be a secret chosen with the secret picker']);
   });
 });

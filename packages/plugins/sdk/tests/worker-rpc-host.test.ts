@@ -212,6 +212,11 @@ describe("worker performAction context", () => {
           actor: context.actor,
           companyId: context.companyId,
         }));
+        ctx.data.register("inspect", async (params, context) => ({
+          paramsUserId: params.userId,
+          actor: context.actor,
+          companyId: context.companyId,
+        }));
       },
     });
     const worker = startWorkerRpcHost({
@@ -271,6 +276,22 @@ describe("worker performAction context", () => {
           runId: null,
           companyId: null,
         },
+        companyId: null,
+      });
+
+      // A data request carries the host's actor too; a userId in the page's params doesn't change it.
+      await expect(callWorker("getData", {
+        key: "inspect",
+        companyId: "company-a",
+        params: { userId: "spoofed-user" },
+        actorContext: { type: "user", userId: "user-1", agentId: null, runId: null, companyId: "company-a" },
+      })).resolves.toEqual({
+        paramsUserId: "spoofed-user",
+        actor: { type: "user", userId: "user-1", agentId: null, runId: null, companyId: "company-a" },
+        companyId: "company-a",
+      });
+      await expect(callWorker("getData", { key: "inspect", params: {} })).resolves.toMatchObject({
+        actor: { type: "system", userId: null },
         companyId: null,
       });
     } finally {

@@ -21,8 +21,10 @@ import {
   resolveHostNavigationHref,
   shouldHandleHostNavigationClick,
   useHostNavigation,
+  usePluginUserSecretGrants,
   type PluginBridgeContextValue,
 } from "./bridge";
+import { pluginsApi } from "@/api/plugins";
 import { initPluginBridge } from "./bridge-init";
 import { _createReactShimSourceForTests } from "./slots";
 
@@ -285,6 +287,7 @@ describe("plugin SDK markdown component bridge", () => {
     expect(registry.ProjectPicker).toBeTypeOf("function");
     expect(registry.ManagedRoutinesList).toBeTypeOf("function");
     expect(registry.PluginConfigForm).toBeTypeOf("function");
+    expect(registry.usePluginUserSecretGrants).toBeTypeOf("function");
   });
 
   it("renders plugin-provided markdown components when registered by the host", () => {
@@ -374,5 +377,43 @@ describe("plugin jsx runtime bridge", () => {
     }
 
     expect(warnings.filter((message) => message.includes("key"))).toEqual([]);
+  });
+});
+
+describe("usePluginUserSecretGrants", () => {
+  const slot = (granted: boolean) => ({
+    definitionId: "def-1", key: "slack_webhook_url", name: "Slack", description: null, hasValue: true, granted,
+    grantedAt: granted ? "2026-12-13T21:00:00.000Z" : null,
+  });
+
+  it("reads and changes the signed-in member's grants for the rendering plugin in the active company", async () => {
+    const list = vi.spyOn(pluginsApi, "listMySecretGrants").mockResolvedValue([slot(false)]);
+    const grant = vi.spyOn(pluginsApi, "grantMySecret").mockResolvedValue(slot(true));
+    const revoke = vi.spyOn(pluginsApi, "revokeMySecret").mockResolvedValue(slot(false));
+    let grants: ReturnType<typeof usePluginUserSecretGrants> | null = null;
+    function Probe() {
+      grants = usePluginUserSecretGrants();
+      return null;
+    }
+    const value: PluginBridgeContextValue = {
+      pluginId: "paperclip.event-webhooks",
+      hostContext: { companyId: "co", companyPrefix: "PAP", projectId: null, entityId: null, entityType: null, userId: "user-1" },
+    };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(React.createElement(PluginBridgeContext.Provider, { value }, React.createElement(Probe)));
+    });
+    await vi.waitFor(() => expect(grants!.data).toEqual([slot(false)]));
+    expect(list).toHaveBeenCalledWith("co", "paperclip.event-webhooks");
+
+    await grants!.grant("slack_webhook_url");
+    expect(grant).toHaveBeenCalledWith("co", "paperclip.event-webhooks", "slack_webhook_url");
+    await vi.waitFor(() => expect(grants!.data).toEqual([slot(true)]));
+    await grants!.revoke("slack_webhook_url");
+    expect(revoke).toHaveBeenCalledWith("co", "paperclip.event-webhooks", "slack_webhook_url");
+
+    act(() => root.unmount());
+    vi.restoreAllMocks();
   });
 });

@@ -935,6 +935,27 @@ export interface PluginConfig {
 }
 
 /**
+ * One personal secret slot as the signed-in member sees it for one plugin:
+ * whether they have stored their own value and whether they grant the plugin
+ * its use. Never carries the value. Returned by
+ * `GET /api/companies/:companyId/plugins/:pluginId/user-secret-grants`.
+ */
+export interface PluginUserSecretSlot {
+  /** `user_secret_definitions.id`. */
+  definitionId: string;
+  /** The slot's key, as a plugin names it (e.g. `slack_webhook_url`). */
+  key: string;
+  name: string;
+  description: string | null;
+  /** Whether the signed-in member has stored a value for this slot. */
+  hasValue: boolean;
+  /** Whether the member's grant to this plugin is active. */
+  granted: boolean;
+  /** When the active grant was given (ISO 8601); null when not granted. */
+  grantedAt: string | null;
+}
+
+/**
  * Company-scoped plugin settings row. This is intentionally generic; plugin
  * features such as local folders live inside `settingsJson` under namespaced
  * keys instead of requiring feature-specific database columns.

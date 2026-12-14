@@ -431,6 +431,8 @@ export interface GetDataParams {
   companyId?: string | null;
   /** Context and query parameters from the UI. */
   params: Record<string, unknown>;
+  /** Authenticated actor context resolved by the host, never by caller params. */
+  actorContext?: PluginPerformActionActorContext | null;
   /** Optional launcher/container metadata from the host render environment. */
   renderEnvironment?: PluginLauncherRenderContextSnapshot | null;
 }
@@ -451,7 +453,7 @@ export interface PluginPerformActionActorContext {
   agentId: string | null;
   /** Authenticated heartbeat/run id when available. */
   runId: string | null;
-  /** Company id authorized by the host bridge for this action, when applicable. */
+  /** Company id authorized by the host bridge for this action or data request, when applicable. */
   companyId: string | null;
 }
 
@@ -1811,6 +1813,10 @@ export interface WorkerToHostMethods {
     params: { secretRef: string | EnvSecretRefBinding; companyId?: string; configPath?: string },
     result: string,
   ];
+  "secrets.resolveUser": [
+    params: { companyId: string; userId: string; key: string },
+    result: string,
+  ];
 
   // Activity
   "activity.log": [
@@ -2004,6 +2010,10 @@ export interface WorkerToHostMethods {
   "issues.get": [
     params: { issueId: string; companyId: string },
     result: Issue | null,
+  ];
+  "issues.canUserRead": [
+    params: { issueId: string; companyId: string; userId: string },
+    result: boolean,
   ];
   "issues.create": [
     params: {

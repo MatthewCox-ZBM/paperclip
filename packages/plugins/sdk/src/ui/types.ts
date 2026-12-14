@@ -23,6 +23,7 @@ import type {
   PluginBridgeErrorCode,
   PluginLauncherBounds,
   PluginLauncherRenderEnvironment,
+  PluginUserSecretSlot,
 } from "@paperclipai/shared";
 import type {
   PluginLauncherRenderContextSnapshot,
@@ -415,6 +416,24 @@ export interface PluginSettingsPageProps {
  *
  * @see PLUGIN_SPEC.md §19.7 — Error Propagation Through The Bridge
  */
+/**
+ * The signed-in member's personal secret slots for this plugin, from
+ * `usePluginUserSecretGrants()`. Values are never included.
+ */
+export interface PluginUserSecretGrantsResult {
+  /** Each active slot of the company, with whether the member stored a value and granted it. `null` while loading. */
+  data: PluginUserSecretSlot[] | null;
+  loading: boolean;
+  error: PluginBridgeError | null;
+  refresh(): void;
+  /** Grant this plugin the use of the member's value for one slot. Throws a `PluginBridgeError` on failure. */
+  grant(key: string): Promise<PluginUserSecretSlot>;
+  /** Revoke that grant; the plugin stops reading the value at once. Throws a `PluginBridgeError` on failure. */
+  revoke(key: string): Promise<PluginUserSecretSlot>;
+}
+
+export type { PluginUserSecretSlot };
+
 export interface PluginDataResult<T = unknown> {
   /** The data returned by the worker's `getData` handler. `null` while loading or on error. */
   data: T | null;
