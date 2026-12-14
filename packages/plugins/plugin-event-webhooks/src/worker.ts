@@ -1,4 +1,6 @@
-import { definePlugin, PLUGIN_EVENT_TYPES, runWorker, type PluginContext, type PluginEvent } from "@paperclipai/plugin-sdk";
+import {
+  definePlugin, PLUGIN_EVENT_TYPES, runWorker, type PluginContext, type PluginEvent, type PluginPerformActionContext,
+} from "@paperclipai/plugin-sdk";
 import { allHold, conditionRoots } from "./conditions.js";
 import { readWebhooks, type Webhook } from "./config.js";
 import {
@@ -30,6 +32,17 @@ let pluginCtx: PluginContext | null = null;
 function companyOf(params: Record<string, unknown>): string {
   if (typeof params.companyId !== "string" || !params.companyId) throw new Error("Select an organization first.");
   return params.companyId;
+}
+
+/**
+ * The company of a call that reads or changes the company webhooks' settings, refused unless the host says the caller
+ * may change this plugin's settings: the signed inbound URLs run scripts, so a member can't read them.
+ */
+function managedCompanyOf(params: Record<string, unknown>, context: PluginPerformActionContext): string {
+  if (!context.actor.canManagePluginSettings) {
+    throw new Error("Only a person who may change this plugin's settings can see or change the company webhooks.");
+  }
+  return companyOf(params);
 }
 
 async function webhooksFor(ctx: PluginContext, companyId: string): Promise<Webhook[]> {
@@ -168,16 +181,17 @@ const plugin = definePlugin({
       ctx.events.on(eventType, (event) => handleEvent(ctx, event));
     }
     ctx.jobs.register(RETRY_JOB_KEY, () => retryDue(ctx));
-    // The settings page's Inbound tab: the company comes from the host, not the page.
-    ctx.data.register("inbound.webhooks", async (params) => inboundOverview(ctx, companyOf(params)));
-    ctx.actions.register("inbound.replace-signing-key", async (params) => {
-      await replaceSigningKey(ctx, companyOf(params));
+    // The company webhooks' Inbound tab, on the settings page and on My webhooks: the company comes from the host, not
+    // the page, and only for a caller the host lets change this plugin's settings.
+    ctx.data.register("inbound.webhooks", async (params, context) => inboundOverview(ctx, managedCompanyOf(params, context)));
+    ctx.actions.register("inbound.replace-signing-key", async (params, context) => {
+      await replaceSigningKey(ctx, managedCompanyOf(params, context));
       return { replaced: true };
     });
     // The My webhooks page: each call acts for the signed-in member the host names, never for one the page names.
     ctx.data.register("personal.overview", async (_params, context) => {
       const { companyId, userId } = memberOf(context);
-      return personalOverview(ctx, companyId, userId);
+      return personalOverview(ctx, companyId, userId, context.actor.canManagePluginSettings);
     });
     ctx.actions.register("personal.save", async (params, context) => {
       const { companyId, userId } = memberOf(context);

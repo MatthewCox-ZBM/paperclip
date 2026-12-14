@@ -187,6 +187,15 @@ describe("personal webhooks", () => {
     const alice = await harness.getData<PersonalOverview>("personal.overview", { userId: BOB }, as(ALICE));
     expect(alice.webhooks.map((webhook) => webhook.name)).toEqual(["alice's"]);
     expect(alice.events.every((type) => type.startsWith("issue."))).toBe(true);
+    expect(alice.canManageCompanyWebhooks).toBe(false);
+    // The host, not the page, says whether the person may change the plugin's settings, which shows the company webhooks.
+    const admin = await harness.getData<PersonalOverview>("personal.overview", { canManagePluginSettings: false }, {
+      actor: { type: "user", userId: ALICE, canManagePluginSettings: true }, companyId: COMPANY,
+    });
+    expect(admin.canManageCompanyWebhooks).toBe(true);
+    expect(admin.webhooks.map((webhook) => webhook.name)).toEqual(["alice's"]);
+    const spoofed = await harness.getData<PersonalOverview>("personal.overview", { canManagePluginSettings: true }, as(ALICE));
+    expect(spoofed.canManageCompanyWebhooks).toBe(false);
     await expect(harness.getData("personal.overview", {}, { companyId: COMPANY })).rejects.toThrow(/signed-in person/);
     await expect(harness.performAction("personal.save", { webhooks: [] }, { actor: { type: "agent", agentId: "agent-1" }, companyId: COMPANY }))
       .rejects.toThrow(/signed-in person/);

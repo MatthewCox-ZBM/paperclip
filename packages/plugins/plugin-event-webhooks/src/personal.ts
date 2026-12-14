@@ -56,8 +56,13 @@ export async function personalWebhooksFor(ctx: PluginContext, companyId: string)
   return [...byOwner.values()].flat();
 }
 
-/** The My webhooks page's data: the member's own webhooks and delivery log. */
-export async function personalOverview(ctx: PluginContext, companyId: string, userId: string): Promise<PersonalOverview> {
+/**
+ * The My webhooks page's data: the member's own webhooks and delivery log, and whether the host lets them change the
+ * plugin's settings (`canManageCompanyWebhooks`), so the page shows the company webhooks too.
+ */
+export async function personalOverview(
+  ctx: PluginContext, companyId: string, userId: string, canManageCompanyWebhooks: boolean,
+): Promise<PersonalOverview> {
   const webhooks = await storedInputs(ctx, companyId, userId);
   const log = ((await ctx.state.get(personalLogKey(companyId, userId))) as DeliveryRecord[] | null) ?? [];
   return {
@@ -67,6 +72,7 @@ export async function personalOverview(ctx: PluginContext, companyId: string, us
     limit: PERSONAL_WEBHOOK_LIMIT,
     events: [...PERSONAL_EVENT_TYPES],
     operators: [...CONDITION_OPERATORS],
+    canManageCompanyWebhooks,
   };
 }
 

@@ -43,6 +43,11 @@ export interface PersonalOverview {
   events: string[];
   /** The condition operators. */
   operators: string[];
+  /**
+   * Whether the host lets the signed-in person change this plugin's settings (an instance admin), so the page shows
+   * the company webhooks' editors too. The host still checks each settings save itself.
+   */
+  canManageCompanyWebhooks: boolean;
 }
 
 /** The answer to a save of personal webhooks (action `personal.save`). Nothing is saved when `errors` isn't empty. */

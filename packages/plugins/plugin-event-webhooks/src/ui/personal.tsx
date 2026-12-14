@@ -8,6 +8,7 @@ import {
   type PluginSidebarProps,
 } from "@paperclipai/plugin-sdk/ui";
 import { secretKeysIn } from "../secret-text.js";
+import { CompanyWebhooks } from "./company.js";
 import {
   PERSONAL_PAGE_ROUTE,
   type DeliveryRecord,
@@ -88,6 +89,7 @@ export function MyWebhooksSidebarLink(_props: PluginSidebarProps) {
 /**
  * The signed-in member's own webhooks in the active company: the secrets they grant the plugin, their webhooks and
  * their delivery log. The host names the member to the worker; nothing here can reach another person's webhooks.
+ * A person the host lets change this plugin's settings also gets the company webhooks' editors, below their own.
  */
 export function MyWebhooksPage(_props: PluginPageProps) {
   const overview = usePluginData<PersonalOverview>("personal.overview");
@@ -168,6 +170,16 @@ export function MyWebhooksPage(_props: PluginPageProps) {
         </section>
       ) : null}
       {data ? <DeliveryLog log={data.log} /> : null}
+      {data?.canManageCompanyWebhooks ? (
+        <section style={stack} aria-labelledby="event-webhooks-company-heading">
+          <h2 id="event-webhooks-company-heading" style={{ fontSize: "16px", fontWeight: 600, margin: 0 }}>Company webhooks</h2>
+          <p style={muted}>
+            These apply to everyone in this organization: each receives every matching event, whoever it concerns. You see
+            them because you may change this plugin's settings; they are the same settings as the plugin's settings page.
+          </p>
+          <CompanyWebhooks />
+        </section>
+      ) : null}
     </div>
   );
 }
