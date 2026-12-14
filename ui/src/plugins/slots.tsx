@@ -311,6 +311,58 @@ ${namedExports}
       `;
 }
 
+const SDK_UI_SHIM_FUNCTION_NAMES = [
+  "usePluginData",
+  "usePluginAction",
+  "useHostContext",
+  "useHostLocation",
+  "useHostNavigation",
+  "usePluginStream",
+  "usePluginToast",
+  "copyTextToClipboard",
+] as const;
+
+const SDK_UI_SHIM_COMPONENT_NAMES = [
+  "MetricCard",
+  "StatusBadge",
+  "DataTable",
+  "TimeseriesChart",
+  "MarkdownBlock",
+  "MarkdownEditor",
+  "KeyValueList",
+  "ActionBar",
+  "LogView",
+  "JsonTree",
+  "Spinner",
+  "ErrorBoundary",
+  "FileTree",
+  "IssuesList",
+  "AssigneePicker",
+  "ProjectPicker",
+  "ManagedRoutinesList",
+  "PluginConfigForm",
+] as const;
+
+function createSdkUiShimSource(): string {
+  const functionExports = SDK_UI_SHIM_FUNCTION_NAMES
+    .map((name) => `        export const ${name} = SDK.${name};`)
+    .join("\n");
+  const componentExports = SDK_UI_SHIM_COMPONENT_NAMES
+    .map((name) => `        export const ${name} = SDK.${name} ?? missing("${name}");`)
+    .join("\n");
+
+  return `
+        const SDK = globalThis.__paperclipPluginBridge__?.sdkUi ?? {};
+        function missing(name) {
+          return function MissingPaperclipSdkUiComponent() {
+            throw new Error('Paperclip plugin UI runtime is not initialized for "' + name + '". Ensure the host loaded the plugin bridge before rendering this UI module.');
+          };
+        }
+${functionExports}
+${componentExports}
+      `;
+}
+
 function getShimBlobUrl(specifier: "react" | "react-dom" | "react-dom/client" | "react/jsx-runtime" | "sdk-ui"): string {
   if (shimBlobUrls[specifier]) return shimBlobUrls[specifier];
 
@@ -345,34 +397,7 @@ function getShimBlobUrl(specifier: "react" | "react-dom" | "react-dom/client" | 
       `;
       break;
     case "sdk-ui":
-      source = `
-        const SDK = globalThis.__paperclipPluginBridge__?.sdkUi ?? {};
-        function missing(name) {
-          return function MissingPaperclipSdkUiComponent() {
-            throw new Error('Paperclip plugin UI runtime is not initialized for "' + name + '". Ensure the host loaded the plugin bridge before rendering this UI module.');
-          };
-        }
-        const { usePluginData, usePluginAction, useHostContext, useHostLocation, useHostNavigation, usePluginStream, usePluginToast, copyTextToClipboard } = SDK;
-        const MetricCard = SDK.MetricCard ?? missing("MetricCard");
-        const StatusBadge = SDK.StatusBadge ?? missing("StatusBadge");
-        const DataTable = SDK.DataTable ?? missing("DataTable");
-        const TimeseriesChart = SDK.TimeseriesChart ?? missing("TimeseriesChart");
-        const MarkdownBlock = SDK.MarkdownBlock ?? missing("MarkdownBlock");
-        const MarkdownEditor = SDK.MarkdownEditor ?? missing("MarkdownEditor");
-        const KeyValueList = SDK.KeyValueList ?? missing("KeyValueList");
-        const ActionBar = SDK.ActionBar ?? missing("ActionBar");
-        const LogView = SDK.LogView ?? missing("LogView");
-        const JsonTree = SDK.JsonTree ?? missing("JsonTree");
-        const Spinner = SDK.Spinner ?? missing("Spinner");
-        const ErrorBoundary = SDK.ErrorBoundary ?? missing("ErrorBoundary");
-        const FileTree = SDK.FileTree ?? missing("FileTree");
-        const IssuesList = SDK.IssuesList ?? missing("IssuesList");
-        const AssigneePicker = SDK.AssigneePicker ?? missing("AssigneePicker");
-        const ProjectPicker = SDK.ProjectPicker ?? missing("ProjectPicker");
-        const ManagedRoutinesList = SDK.ManagedRoutinesList ?? missing("ManagedRoutinesList");
-        const PluginConfigForm = SDK.PluginConfigForm ?? missing("PluginConfigForm");
-        export { usePluginData, usePluginAction, useHostContext, useHostLocation, useHostNavigation, usePluginStream, usePluginToast, copyTextToClipboard, MetricCard, StatusBadge, DataTable, TimeseriesChart, MarkdownBlock, MarkdownEditor, KeyValueList, ActionBar, LogView, JsonTree, Spinner, ErrorBoundary, FileTree, IssuesList, AssigneePicker, ProjectPicker, ManagedRoutinesList, PluginConfigForm };
-      `;
+      source = createSdkUiShimSource();
       break;
   }
 
@@ -996,5 +1021,6 @@ export function _resetPluginModuleLoader(): void {
 
 export const _applyJsxRuntimeKeyForTests = applyJsxRuntimeKey;
 export const _createReactShimSourceForTests = createReactShimSource;
+export const _createSdkUiShimSourceForTests = createSdkUiShimSource;
 export const _rewriteBareSpecifiersForTests = rewriteBareSpecifiers;
 export const _collectRegisterableExportNamesForTests = collectRegisterableExportNames;
