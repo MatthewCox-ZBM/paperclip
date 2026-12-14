@@ -313,6 +313,7 @@ ${namedExports}
 
 const SDK_UI_SHIM_FUNCTION_NAMES = [
   "usePluginData",
+  "usePluginUserSecretGrants",
   "usePluginAction",
   "useHostContext",
   "useHostLocation",

@@ -15,6 +15,8 @@ import {
   MarkdownEditor as SdkMarkdownEditor,
   type FileTreeNode as SdkFileTreeNode,
 } from "../../../packages/plugins/sdk/src/ui/components";
+import * as SdkUiHooksEntry from "../../../packages/plugins/sdk/src/ui/hooks";
+import * as SdkUiEntry from "../../../packages/plugins/sdk/src/ui/index";
 import { SidebarProvider, useSidebar } from "@/context/SidebarContext";
 import {
   PluginBridgeContext,
@@ -26,7 +28,12 @@ import {
 } from "./bridge";
 import { pluginsApi } from "@/api/plugins";
 import { initPluginBridge } from "./bridge-init";
-import { _createReactShimSourceForTests } from "./slots";
+import { _createReactShimSourceForTests, _createSdkUiShimSourceForTests } from "./slots";
+
+function sdkUiShimExportNames(): string[] {
+  const source = _createSdkUiShimSourceForTests();
+  return [...source.matchAll(/export const ([A-Za-z_$][\w$]*) =/g)].map((match) => match[1]).sort();
+}
 
 function clickEvent(
   overrides: Partial<ReactMouseEvent<HTMLAnchorElement>> = {},
@@ -338,6 +345,23 @@ describe("plugin React shim", () => {
     expect(source).toContain("export const useId = R.useId;");
     expect(source).toContain("export const useSyncExternalStore = R.useSyncExternalStore;");
     expect(source).toContain("export const startTransition = R.startTransition;");
+  });
+});
+
+describe("plugin SDK UI shim", () => {
+  it("re-exports exactly the runtime exports of the SDK UI entry points", () => {
+    const sdkNames = new Set([...Object.keys(SdkUiEntry), ...Object.keys(SdkUiHooksEntry)]);
+
+    expect(sdkUiShimExportNames()).toEqual([...sdkNames].sort());
+  });
+
+  it("re-exports every value the host registers on the bridge", () => {
+    initPluginBridge(React, ReactDOM);
+
+    const registered = Object.keys(globalThis.__paperclipPluginBridge__?.sdkUi ?? {});
+    const exported = new Set(sdkUiShimExportNames());
+
+    expect(registered.filter((name) => !exported.has(name))).toEqual([]);
   });
 });
 
