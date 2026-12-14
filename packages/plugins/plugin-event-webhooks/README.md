@@ -16,6 +16,13 @@ Each company configures its own webhooks on the plugin's settings page, which ha
 a save on one tab keeps the other tab's settings. The server must have that component: a server older than it can't
 show this plugin's settings.
 
+These company webhooks apply to everyone in the company: each receives every matching event, whoever it concerns. The
+same two tabs also show on the **My webhooks** page, below the person's own webhooks, to whoever the host lets change
+this plugin's settings (an instance admin, while the operator hasn't hidden plugin management): the host says so on
+each page call (`actor.canManagePluginSettings`). Both places edit the same settings, and the host checks every save.
+Other members see only their own webhooks there, and the plugin refuses them the Inbound tab's data and its **Replace
+signing key** action. A server older than that flag sends none, so there only the settings page's Outbound tab works.
+
 The Outbound tab:
 
 | Field | Meaning |
@@ -118,7 +125,8 @@ To verify a signature, compute `HMAC-SHA256(secret, raw request body)` as hex an
 
 Each signed-in member has a **My webhooks** page in each company they belong to (a link in the sidebar, at
 `/<company>/my-webhooks`). There they set up their own webhooks with the company webhooks' fields. Only they can see or
-change them: the page's data and actions act for the member the host names, never for one the page names.
+change them: the page's data and actions act for the member the host names, never for one the page names. A person who
+may change the plugin's settings also gets the company webhooks there, below their own (see [Settings](#settings)).
 
 - **Events:** issue events only (`issue.*`). Before each send, and again before each retry, the plugin asks the host
   whether the member can read the issue (`ctx.issues.canUserRead`, capability `issues.read-access`), by the rules the

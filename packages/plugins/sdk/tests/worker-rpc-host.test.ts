@@ -275,6 +275,7 @@ describe("worker performAction context", () => {
           agentId: null,
           runId: null,
           companyId: null,
+          canManagePluginSettings: false,
         },
         companyId: null,
       });
@@ -284,12 +285,31 @@ describe("worker performAction context", () => {
         key: "inspect",
         companyId: "company-a",
         params: { userId: "spoofed-user" },
-        actorContext: { type: "user", userId: "user-1", agentId: null, runId: null, companyId: "company-a" },
+        actorContext: {
+          type: "user", userId: "user-1", agentId: null, runId: null, companyId: "company-a", canManagePluginSettings: true,
+        },
       })).resolves.toEqual({
         paramsUserId: "spoofed-user",
-        actor: { type: "user", userId: "user-1", agentId: null, runId: null, companyId: "company-a" },
+        actor: {
+          type: "user", userId: "user-1", agentId: null, runId: null, companyId: "company-a", canManagePluginSettings: true,
+        },
         companyId: "company-a",
       });
+      // An older host sends no settings flag, and anything but true reads as false.
+      await expect(callWorker("getData", {
+        key: "inspect",
+        companyId: "company-a",
+        params: {},
+        actorContext: { type: "user", userId: "user-1", agentId: null, runId: null, companyId: "company-a" },
+      })).resolves.toMatchObject({ actor: { canManagePluginSettings: false } });
+      await expect(callWorker("getData", {
+        key: "inspect",
+        companyId: "company-a",
+        params: {},
+        actorContext: {
+          type: "user", userId: "user-1", agentId: null, runId: null, companyId: "company-a", canManagePluginSettings: "true",
+        },
+      })).resolves.toMatchObject({ actor: { canManagePluginSettings: false } });
       await expect(callWorker("getData", { key: "inspect", params: {} })).resolves.toMatchObject({
         actor: { type: "system", userId: null },
         companyId: null,

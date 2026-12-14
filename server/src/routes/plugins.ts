@@ -77,6 +77,7 @@ import {
   assertInstanceAdmin,
   getActorInfo,
   hasCompanyAccess,
+  isInstanceAdmin,
 } from "./authz.js";
 import { validateInstanceConfig } from "../services/plugin-config-validator.js";
 import {
@@ -105,11 +106,23 @@ import { badRequest, forbidden, notFound, unauthorized, unprocessable } from "..
  * plugins keep running and `/plugins/ui-contributions` still powers their UI.
  */
 function assertPluginManagementVisible() {
-  if (getHiddenSettings().has("instance.plugins")) {
+  if (!isPluginManagementVisible()) {
     throw forbidden("Plugin management is managed by the hosting operator on this instance", {
       code: "settings_operator_managed",
     });
   }
+}
+
+function isPluginManagementVisible(): boolean {
+  return !getHiddenSettings().has("instance.plugins");
+}
+
+/**
+ * Whether the caller may change plugin settings: the checks the settings save route makes
+ * (`assertInstanceAdmin`, `assertPluginManagementVisible`), answered as a yes or no.
+ */
+function canManagePluginSettings(req: Request): boolean {
+  return isInstanceAdmin(req) && isPluginManagementVisible();
 }
 
 /** UI slot declaration extracted from plugin manifest */
@@ -840,6 +853,7 @@ export function pluginRoutes(
         agentId: req.actor.agentId ?? null,
         runId: req.actor.runId ?? null,
         companyId: scopedCompanyId,
+        canManagePluginSettings: false,
       };
     }
     if (req.actor.type === "board") {
@@ -849,6 +863,7 @@ export function pluginRoutes(
         agentId: null,
         runId: req.actor.runId ?? null,
         companyId: scopedCompanyId,
+        canManagePluginSettings: canManagePluginSettings(req),
       };
     }
     return {
@@ -857,6 +872,7 @@ export function pluginRoutes(
       agentId: null,
       runId: req.actor.runId ?? null,
       companyId: scopedCompanyId,
+      canManagePluginSettings: false,
     };
   }
 

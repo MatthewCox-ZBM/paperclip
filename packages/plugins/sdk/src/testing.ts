@@ -101,7 +101,8 @@ export interface TestHarnessLogEntry {
 export interface TestHarnessPerformActionOptions {
   /**
    * Authenticated actor context to expose to the action handler. Omitted fields
-   * default to null, and `type` defaults to `system`.
+   * default to null, `type` defaults to `system`, and `canManagePluginSettings`
+   * to false.
    */
   actor?: Partial<PluginPerformActionActorContext> | null;
   /**
@@ -700,6 +701,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       agentId: stringOrNull(actorInput?.agentId),
       runId: stringOrNull(actorInput?.runId),
       companyId,
+      canManagePluginSettings: actorInput?.canManagePluginSettings === true,
     });
     return Object.freeze({ actor, companyId });
   }

@@ -34,7 +34,7 @@ echo "webhook $PC_WEBHOOK_NAME received request $PC_REQUEST_ID"
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.3.0",
+  version: "0.4.0",
   displayName: "Event webhooks",
   description: "Posts the Paperclip events you choose to your own webhook endpoints, with a JSON body you map from the event, its issue and the issue's pull request; lets each member set up their own webhooks for the issues they can read, filled in with their own secrets; and runs your bash or PowerShell script when an outside system posts to a signed inbound URL.",
   author: "Paperclip contributors",

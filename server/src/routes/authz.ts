@@ -172,11 +172,16 @@ export function assertBoard(req: Request, controlPage?: BoardControlPage) {
   }
 }
 
+/** Whether the caller is an instance admin: the implicit local board, or a board user marked instance admin. */
+export function isInstanceAdmin(req: Request): boolean {
+  return req.actor.type === "board" && (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin === true);
+}
+
 export function hasBoardOrgAccess(req: Request) {
   if (req.actor.type !== "board") {
     return false;
   }
-  if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) {
+  if (isInstanceAdmin(req)) {
     return true;
   }
   return Array.isArray(req.actor.companyIds) && req.actor.companyIds.length > 0;
@@ -203,7 +208,7 @@ export function assertBoardOrAgent(req: Request) {
 
 export function assertInstanceAdmin(req: Request) {
   assertBoard(req);
-  if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) {
+  if (isInstanceAdmin(req)) {
     return;
   }
   throw forbidden("Instance admin access required");

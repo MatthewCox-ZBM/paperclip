@@ -455,6 +455,13 @@ export interface PluginPerformActionActorContext {
   runId: string | null;
   /** Company id authorized by the host bridge for this action or data request, when applicable. */
   companyId: string | null;
+  /**
+   * Whether the host lets this actor change the plugin's settings (save its company config): true only for a board
+   * user the settings save route admits, an instance admin while plugin management isn't hidden. A plugin may show or
+   * refuse its own admin views and actions by it; the host still checks every settings save itself. A host older than
+   * this field sends none, which reads as false.
+   */
+  canManagePluginSettings: boolean;
 }
 
 export interface PluginPerformActionContext {

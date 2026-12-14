@@ -141,8 +141,12 @@ describe("inbound requests", () => {
     await plugin.definition.setup(harness.ctx);
   }
 
+  /** A call from a person the host lets change the plugin's settings, and one from a member it doesn't. */
+  const settingsManager = { actor: { type: "user" as const, userId: "admin-1", canManagePluginSettings: true }, companyId: COMPANY };
+  const member = { actor: { type: "user" as const, userId: "member-1" }, companyId: COMPANY };
+
   async function overview() {
-    return harness.getData<InboundOverview>("inbound.webhooks", { companyId: COMPANY });
+    return harness.getData<InboundOverview>("inbound.webhooks", { companyId: COMPANY }, settingsManager);
   }
 
   async function urlParams() {
@@ -217,8 +221,20 @@ describe("inbound requests", () => {
     const second = await urlParams();
     expect(second.sig).not.toBe(first.sig);
     expect(await handleInbound(harness.ctx, input(second), [COMPANY], { run })).toMatchObject({ status: 202 });
-    await harness.performAction("inbound.replace-signing-key", { companyId: COMPANY });
+    await harness.performAction("inbound.replace-signing-key", { companyId: COMPANY }, settingsManager);
     expect(await handleInbound(harness.ctx, input(second), [COMPANY], { run })).toMatchObject({ status: 401 });
+  });
+
+  it("shows the signed URLs and replaces the signing key only for a person who may change the plugin's settings", async () => {
+    await start({ inboundBaseUrl: BASE, inboundWebhooks: [inbound()] });
+    const run = vi.fn(async () => finished());
+    const params = await urlParams();
+
+    await expect(harness.getData("inbound.webhooks", { companyId: COMPANY }, member)).rejects.toThrow(/change this plugin's settings/);
+    await expect(harness.getData("inbound.webhooks", { companyId: COMPANY })).rejects.toThrow(/change this plugin's settings/);
+    await expect(harness.performAction("inbound.replace-signing-key", { companyId: COMPANY }, member))
+      .rejects.toThrow(/change this plugin's settings/);
+    expect(await handleInbound(harness.ctx, input(params), [COMPANY], { run })).toMatchObject({ status: 202 });
   });
 
   it("answers 403 for a disabled webhook", async () => {
