@@ -2223,6 +2223,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
       agentId: stringOrNull(rawActor?.agentId),
       runId: stringOrNull(rawActor?.runId),
       companyId: stringOrNull(rawActor?.companyId),
+      canManagePluginSettings: rawActor?.canManagePluginSettings === true,
     });
     return Object.freeze({
       actor,

@@ -825,7 +825,9 @@ A plugin that acts for one person, such as a personal notification, has three ho
 
 - **Who is asking:** a data handler, like an action handler, gets the host's actor as its second argument:
   `ctx.data.register(key, async (params, { actor, companyId }) => ...)`. `actor.userId` is the signed-in user; never
-  take a user id from `params`.
+  take a user id from `params`. `actor.canManagePluginSettings` is true when the host would let this person save the
+  plugin's settings (an instance admin): use it to show or refuse admin views and actions, such as company-wide
+  settings on a member's page. The host still checks each settings save itself.
 - **A member's own secret:** `ctx.secrets.resolveUserSecret({ companyId, userId, key })` (capability
   `secrets.read-user-ref`) returns that member's value of the company's personal secret slot `key`, only while they are
   an active member and have granted this plugin that slot. Each read is recorded with the member as the responsible

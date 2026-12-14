@@ -874,6 +874,7 @@ describe("plugin tool and bridge authz", () => {
         agentId: null,
         runId: runA,
         companyId: companyA,
+        canManagePluginSettings: false,
       },
       renderEnvironment: null,
     });
@@ -897,6 +898,32 @@ describe("plugin tool and bridge authz", () => {
       key: "health",
       actorContext: expect.objectContaining({ type: "user", userId: "user-1", companyId: companyA }),
     }));
+  });
+
+  it("tells the plugin worker whether the signed-in person may change its settings, as the settings save route decides", async () => {
+    readyPlugin();
+    const people: Array<[string, Record<string, unknown>, boolean]> = [
+      ["instance admin", boardActor({ userId: "admin-1", isInstanceAdmin: true }), true],
+      ["implicit local board", boardActor({ userId: "local-board", source: "local_implicit" }), true],
+      ["member", boardActor(), false],
+    ];
+    for (const [who, actor, expected] of people) {
+      const call = vi.fn().mockResolvedValue({ ok: true });
+      const { app } = await createApp(actor, {}, {
+        bridgeDeps: {
+          workerManager: { call },
+        },
+      });
+
+      const res = await request(app)
+        .post(`/api/plugins/${pluginId}/data/overview`)
+        .send({ companyId: companyA, params: { canManagePluginSettings: !expected } });
+
+      expect(res.status, who).toBe(200);
+      expect(call, who).toHaveBeenCalledWith(pluginId, "getData", expect.objectContaining({
+        actorContext: expect.objectContaining({ type: "user", canManagePluginSettings: expected }),
+      }));
+    }
   });
 
   it("allows omitted-company bridge calls for instance admins as global plugin actions", async () => {
@@ -926,6 +953,7 @@ describe("plugin tool and bridge authz", () => {
         agentId: null,
         runId: null,
         companyId: null,
+        canManagePluginSettings: true,
       },
       renderEnvironment: null,
     });
@@ -963,6 +991,7 @@ describe("plugin tool and bridge authz", () => {
         agentId: null,
         runId: runA,
         companyId: companyA,
+        canManagePluginSettings: false,
       },
       renderEnvironment: null,
     });
@@ -1023,6 +1052,7 @@ describe("plugin tool and bridge authz", () => {
         agentId: agentA,
         runId: runA,
         companyId: companyA,
+        canManagePluginSettings: false,
       },
       renderEnvironment: null,
     });
@@ -1052,6 +1082,7 @@ describe("plugin tool and bridge authz", () => {
         agentId: agentA,
         runId: runA,
         companyId: companyA,
+        canManagePluginSettings: false,
       },
       renderEnvironment: null,
     });
@@ -1347,6 +1378,25 @@ describe("operator-hidden plugin management floor", () => {
     expect(mockLifecycle.upgrade).not.toHaveBeenCalled();
     expect(mockLifecycle.unload).not.toHaveBeenCalled();
     expect(mockRegistry.upsertConfig).not.toHaveBeenCalled();
+  });
+
+  it("tells the plugin worker that an instance admin may not change its settings while the surface is hidden", async () => {
+    readyPlugin();
+    const call = vi.fn().mockResolvedValue({ ok: true });
+    const { app } = await createApp(instanceAdmin(), {}, {
+      bridgeDeps: {
+        workerManager: { call },
+      },
+    });
+
+    const res = await request(app)
+      .post(`/api/plugins/${pluginId}/data/overview`)
+      .send({ companyId: companyA });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(call).toHaveBeenCalledWith(pluginId, "getData", expect.objectContaining({
+      actorContext: expect.objectContaining({ userId: "instance-admin", canManagePluginSettings: false }),
+    }));
   });
 
   it("keeps plugin reads open while the surface is hidden", async () => {
